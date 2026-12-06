@@ -1,9 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { getClientReportAction, getClientSustainmentPortalSummaryAction } from "@/lib/actions/report-actions";
+import {
+  generateGeminiExecutiveCopyAction,
+  getClientReportAction,
+  getClientSustainmentPortalSummaryAction,
+} from "@/lib/actions/report-actions";
 import { generateExecutiveCopy } from "@/lib/utils/report-copy";
 import { prisma } from "@/lib/db/prisma";
-import { Role, TicketStatus, IncidentOrigin, IncidentEventType, SustainmentCategory } from "@prisma/client";
+import {
+  Role,
+  TicketStatus,
+  IncidentOrigin,
+  IncidentEventType,
+  SustainmentCategory,
+  UserStatus,
+} from "@prisma/client";
 import * as sessionModule from "@/lib/auth/session";
+import * as evidenceModule from "@/lib/services/manual-report-evidence";
+import * as geminiCopyModule from "@/lib/services/gemini-report-copy";
 
 describe("lib/actions/report-actions", () => {
   beforeEach(() => {
@@ -11,7 +24,7 @@ describe("lib/actions/report-actions", () => {
   });
 
   describe("generateExecutiveCopy", () => {
-    it("should generate a 100% stability executive narrative when there are 0 tickets", () => {
+    it("should avoid claiming uptime when there are no tickets or healthchecks", () => {
       const copy = generateExecutiveCopy({
         companyName: "Acme Corp",
         contactName: "João Silva",
@@ -29,12 +42,13 @@ describe("lib/actions/report-actions", () => {
 
       expect(copy.headline).toContain("Acme Corp");
       expect(copy.greeting).toContain("Prezados Gestores da Acme Corp");
-      expect(copy.executiveSummary).toContain("100% de disponibilidade técnica");
-      expect(copy.stabilityDiagnostic).toContain("estabilidade operacional");
-      expect(copy.telemetryInsights).toContain("Nenhuma falha de execução");
+      expect(copy.executiveSummary).toContain("disponibilidade não apurada");
+      expect(copy.stabilityDiagnostic).toContain("não comprova a disponibilidade");
+      expect(copy.telemetryInsights).toContain("Não foram registradas verificações automáticas");
       expect(copy.actionPlan).toContain("manutenção das rotinas preventivas");
-      expect(copy.stabilityDiagnostic).toContain("99,9%+");
-      expect(copy.preventiveSustainment).toContain("100.00%");
+      expect(copy.stabilityDiagnostic).not.toContain("99,9%+");
+      expect(copy.preventiveSustainment).toContain("Disponibilidade não apurada");
+      expect(copy.preventiveSustainment).not.toContain("100.00%");
       expect(copy.fullFormattedText).toContain("Sustentação Preventiva, Disponibilidade e Segurança");
       expect(copy.fullFormattedText).toContain("Total de Chamados Processados: 0");
     });
@@ -112,6 +126,133 @@ describe("lib/actions/report-actions", () => {
   });
 
   describe("getClientReportAction", () => {
+    it("should reject Gemini copy generation for non-support users", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
+        userId: "cli_1",
+        name: "Cliente",
+        email: "cliente@example.com",
+        company: "Cliente",
+        role: Role.CLIENTE,
+      });
+      const evidenceSpy = vi.spyOn(evidenceModule, "readClientPeriodEvidence");
+
+      const res = await generateGeminiExecutiveCopyAction({
+        clientId: "cli_1",
+        startDate: "2026-11-11",
+        endDate: "2026-12-10",
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("exclusiva da equipe de suporte");
+      expect(evidenceSpy).not.toHaveBeenCalled();
+    });
+
+    it("should report a missing server-side Gemini key without loading evidence", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
+        userId: "sup_1",
+        name: "Suporte",
+        email: "sup@lti.com",
+        company: "LTI Sistemas",
+        role: Role.SUPORTE,
+      });
+      const evidenceSpy = vi.spyOn(evidenceModule, "readClientPeriodEvidence");
+      const previousApiKey = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+
+      try {
+        const res = await generateGeminiExecutiveCopyAction({
+          clientId: "cli_aposchesf",
+          startDate: "2026-11-11",
+          endDate: "2026-12-10",
+        });
+
+        expect(res.success).toBe(false);
+        expect(res.error).toContain("GEMINI_API_KEY não está configurada");
+        expect(evidenceSpy).not.toHaveBeenCalled();
+      } finally {
+        if (previousApiKey !== undefined) {
+          process.env.GEMINI_API_KEY = previousApiKey;
+        }
+      }
+    });
+
+    it("should combine the selected report metrics with only its manual evidence", async () => {
+      const now = new Date();
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
+        userId: "sup_1",
+        name: "Suporte",
+        email: "sup@lti.com",
+        company: "LTI Sistemas",
+        role: Role.SUPORTE,
+      });
+      vi.spyOn(prisma.user, "findUnique").mockResolvedValue({
+        id: "cli_aposchesf",
+        name: "Gestor APOSCHESF",
+        email: "ti@aposchesf.org.br",
+        company: "APOSCHESF",
+        contractNumber: null,
+        systemUrl: null,
+        status: UserStatus.ATIVO,
+        role: Role.CLIENTE,
+        passwordHash: "test-hash",
+        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      vi.spyOn(prisma.ticket, "findMany").mockResolvedValue([]);
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany").mockResolvedValue([]);
+
+      const evidenceSpy = vi
+        .spyOn(evidenceModule, "readClientPeriodEvidence")
+        .mockResolvedValue("Certificados AutoSSL válidos até fevereiro de 2027.");
+      const geminiSpy = vi
+        .spyOn(geminiCopyModule, "generateGeminiReportCopySections")
+        .mockResolvedValue({
+          executiveSummary: "Copy mensal baseado nas evidências informadas.",
+          stabilityDiagnostic: "Não há telemetria para apurar disponibilidade.",
+          telemetryInsights: "A coleta informa validade dos certificados SSL.",
+          actionPlan: "Recomenda-se manter a renovação automática.",
+          preventiveSustainment: "Evidências manuais consideradas para este período.",
+        });
+      const previousApiKey = process.env.GEMINI_API_KEY;
+      process.env.GEMINI_API_KEY = "test-api-key";
+
+      try {
+        const res = await generateGeminiExecutiveCopyAction({
+          clientId: "cli_aposchesf",
+          startDate: "2026-11-11",
+          endDate: "2026-12-10",
+          includeSla: true,
+        });
+
+        expect(res.success).toBe(true);
+        expect(res.data?.executiveSummary).toBe(
+          "Copy mensal baseado nas evidências informadas."
+        );
+        expect(res.data?.fullFormattedText).toContain(
+          "- Total de Chamados Processados: 0"
+        );
+        expect(evidenceSpy).toHaveBeenCalledWith(
+          "cli_aposchesf",
+          "2026-11-11",
+          "2026-12-10"
+        );
+        expect(geminiSpy).toHaveBeenCalledWith(
+          "test-api-key",
+          expect.objectContaining({
+            companyName: "APOSCHESF",
+            manualEvidence: "Certificados AutoSSL válidos até fevereiro de 2027.",
+          })
+        );
+      } finally {
+        if (previousApiKey === undefined) {
+          delete process.env.GEMINI_API_KEY;
+        } else {
+          process.env.GEMINI_API_KEY = previousApiKey;
+        }
+      }
+    });
+
     it("should return error if dates are invalid", async () => {
       vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
         userId: "sup_1",
@@ -319,7 +460,7 @@ describe("lib/actions/report-actions", () => {
       expect(res.data?.preventiveSustainment.totalHealthchecks).toBe(2);
       expect(res.data?.preventiveSustainment.avgResponseTimeMs).toBe(50);
       expect(res.data?.preventiveSustainment.checklistCompletedCount).toBe(1);
-      expect(res.data?.executiveCopy.stabilityDiagnostic).toContain("99,9%+");
+      expect(res.data?.executiveCopy.stabilityDiagnostic).toContain("100.00% de disponibilidade em 2 verificações");
     });
   });
 
@@ -348,7 +489,8 @@ describe("lib/actions/report-actions", () => {
 
       const res = await getClientSustainmentPortalSummaryAction();
       expect(res.success).toBe(true);
-      expect(res.data?.uptimePercentage).toBe(100);
+      expect(res.data?.uptimePercentage).toBeNull();
+      expect(res.data?.hasTelemetry).toBe(false);
       expect(res.data?.openCorrectiveIncidents).toBe(0);
       expect(res.data?.lastCheckedAt).toBeInstanceOf(Date);
     });

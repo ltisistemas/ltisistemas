@@ -30,6 +30,11 @@ import {
   ScreenStat,
   ExecutiveCopy,
 } from "../utils/report-copy";
+import { readClientPeriodEvidence } from "../services/manual-report-evidence";
+import {
+  generateGeminiReportCopySections,
+  mergeGeminiReportCopy,
+} from "../services/gemini-report-copy";
 
 export type { OriginStat, ScreenStat, ExecutiveCopy };
 
@@ -61,7 +66,7 @@ export interface PreventiveChecklistReportItem {
 }
 
 export interface PreventiveSustainmentSummary {
-  uptimePercentage: number;
+  uptimePercentage: number | null;
   totalHealthchecks: number;
   successfulHealthchecks: number;
   failedHealthchecks: number;
@@ -294,6 +299,7 @@ export async function getClientReportAction(
           uptimeItems.push({ isHealthy: true });
         }
       }
+
     }
 
     for (const inc of correctiveTickets) {
@@ -500,9 +506,126 @@ export async function getClientReportAction(
   }
 }
 
+export async function generateGeminiExecutiveCopyAction(input: {
+  clientId: string;
+  startDate: string;
+  endDate: string;
+  includeSla?: boolean;
+}): Promise<ActionResult<ExecutiveCopy>> {
+  try {
+    const session = await requireSession();
+    if (session.role !== "SUPORTE") {
+      return {
+        success: false,
+        error: "A geração de copy com Gemini é exclusiva da equipe de suporte.",
+      };
+    }
+
+    if (
+      !input ||
+      typeof input.clientId !== "string" ||
+      typeof input.startDate !== "string" ||
+      typeof input.endDate !== "string" ||
+      input.clientId === "ALL" ||
+      (input.includeSla !== undefined && typeof input.includeSla !== "boolean")
+    ) {
+      return {
+        success: false,
+        error: "Selecione um cliente e um período válidos para gerar o copy.",
+      };
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return {
+        success: false,
+        error: "GEMINI_API_KEY não está configurada no ambiente do servidor.",
+      };
+    }
+
+    const reportResult = await getClientReportAction({
+      clientId: input.clientId,
+      startDate: input.startDate,
+      endDate: input.endDate,
+    });
+    if (!reportResult.success || !reportResult.data) {
+      return {
+        success: false,
+        error: reportResult.error || "Não foi possível carregar os dados do relatório.",
+      };
+    }
+
+    const report = reportResult.data;
+    if (!report.client || report.client.id !== input.clientId) {
+      return {
+        success: false,
+        error: "Não foi possível identificar o cliente selecionado.",
+      };
+    }
+
+    const manualEvidence = await readClientPeriodEvidence(
+      report.client.id,
+      input.startDate,
+      input.endDate
+    );
+    const includeSla = input.includeSla !== false;
+    const baseCopy = generateExecutiveCopy({
+      companyName: report.client.company || "Cliente Corporativo",
+      contactName: report.client.name || "Diretoria e TI",
+      formattedRange: report.period.formattedRange,
+      ...report.metrics,
+      originBreakdown: report.originBreakdown,
+      topScreens: report.topScreens,
+      includeSla,
+      preventive: report.preventiveSustainment,
+    });
+
+    const sections = await generateGeminiReportCopySections(apiKey, {
+      companyName: report.client.company || "Cliente Corporativo",
+      contactName: report.client.name || "Diretoria e TI",
+      formattedRange: report.period.formattedRange,
+      includeSla,
+      metrics: report.metrics,
+      originBreakdown: report.originBreakdown,
+      topScreens: report.topScreens,
+      preventive: {
+        uptimePercentage: report.preventiveSustainment.uptimePercentage,
+        hasTelemetry: report.preventiveSustainment.hasTelemetry,
+        totalHealthchecks: report.preventiveSustainment.totalHealthchecks,
+        successfulHealthchecks: report.preventiveSustainment.successfulHealthchecks,
+        failedHealthchecks: report.preventiveSustainment.failedHealthchecks,
+        avgResponseTimeMs: report.preventiveSustainment.avgResponseTimeMs,
+        preventiveRoutinesCount:
+          report.preventiveSustainment.preventiveRoutinesCount,
+        checklistItems: report.preventiveSustainment.checklistItems.map((item) => ({
+          category: item.category,
+          title: item.title,
+          isCompleted: item.isCompleted,
+          evidenceNote: item.evidenceNote,
+        })),
+      },
+      manualEvidence,
+    });
+
+    return {
+      success: true,
+      data: mergeGeminiReportCopy(baseCopy, sections),
+    };
+  } catch (error) {
+    console.error("Erro ao gerar copy executivo com Gemini:", error);
+    return {
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Falha ao gerar copy executivo com Gemini.",
+    };
+  }
+}
+
 export interface ClientPortalSustainmentSummary {
   referenceMonth: string;
-  uptimePercentage: number;
+  uptimePercentage: number | null;
   totalHealthchecks: number;
   successfulHealthchecks: number;
   avgResponseTimeMs: number | null;

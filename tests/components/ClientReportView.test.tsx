@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
+import * as reportActions from "@/lib/actions/report-actions";
 import { ClientReportView } from "@/components/suporte/ClientReportView";
 import { Role, TicketStatus, TicketType, IncidentOrigin, SustainmentCategory } from "@prisma/client";
 import { SessionPayload } from "@/lib/auth/session";
@@ -212,6 +213,107 @@ describe("components/suporte/ClientReportView", () => {
     expect(screen.getByText("Uptime 99.95%")).toBeInTheDocument();
     expect(screen.getByText("Validação de backups cPanel")).toBeInTheDocument();
     expect(screen.getByText(/Backup validado com sucesso/i)).toBeInTheDocument();
-    expect(screen.getByText(/Operação Estável \(99,9%\+\):/i)).toBeInTheDocument();
+    expect(screen.getByText(/Sem chamados corretivos:/i)).toBeInTheDocument();
+  });
+
+  it("should show uptime as unavailable when a zero-ticket period has no telemetry", () => {
+    const reportWithoutTelemetry: ClientReportData = {
+      ...mockReportData,
+      metrics: {
+        ...mockReportData.metrics,
+        totalTickets: 0,
+        closedTickets: 0,
+      },
+      preventiveSustainment: {
+        ...mockReportData.preventiveSustainment,
+        uptimePercentage: null,
+        totalHealthchecks: 0,
+        successfulHealthchecks: 0,
+        failedHealthchecks: 0,
+        hasTelemetry: false,
+      },
+      executiveCopy: {
+        ...mockReportData.executiveCopy,
+        stabilityDiagnostic: "A disponibilidade não foi apurada.",
+        preventiveSustainment: "Disponibilidade não apurada.",
+      },
+      tickets: [],
+    };
+
+    render(
+      <ClientReportView
+        user={supportUser}
+        clients={clients}
+        initialReportData={reportWithoutTelemetry}
+        initialStartDate="2026-09-01"
+        initialEndDate="2026-09-30"
+      />
+    );
+
+    expect(screen.getByText("Uptime sem dados")).toBeInTheDocument();
+    expect(screen.getAllByText("Sem dados").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Sem dados de telemetria:/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Operação Estável \(99,9%\+\):/i)).not.toBeInTheDocument();
+  });
+
+  it("should generate and display Gemini copy for a selected client and period", async () => {
+    const generatedCopy = {
+      ...mockReportData.executiveCopy,
+      executiveSummary: "Copy executivo revisado com Gemini.",
+      fullFormattedText: "Relatório executivo revisado com Gemini.",
+    };
+    vi.spyOn(reportActions, "generateGeminiExecutiveCopyAction").mockResolvedValue({
+      success: true,
+      data: generatedCopy,
+    });
+
+    render(
+      <ClientReportView
+        user={supportUser}
+        clients={clients}
+        initialReportData={mockReportData}
+        initialClientId="cli_1"
+        initialStartDate="2026-09-01"
+        initialEndDate="2026-09-30"
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Gerar copy com Gemini" }));
+
+    expect(await screen.findByText("Copy executivo revisado com Gemini.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Copy gerado com Gemini usando as métricas e as evidências manuais deste período.")
+    ).toBeInTheDocument();
+    expect(reportActions.generateGeminiExecutiveCopyAction).toHaveBeenCalledWith({
+      clientId: "cli_1",
+      startDate: "2026-09-01",
+      endDate: "2026-09-30",
+      includeSla: true,
+    });
+  });
+
+  it("should keep the report and show an explicit error when Gemini fails", async () => {
+    vi.spyOn(reportActions, "generateGeminiExecutiveCopyAction").mockResolvedValue({
+      success: false,
+      error: "Não foi encontrado coleta_dados.MD",
+    });
+
+    render(
+      <ClientReportView
+        user={supportUser}
+        clients={clients}
+        initialReportData={mockReportData}
+        initialClientId="cli_1"
+        initialStartDate="2026-09-01"
+        initialEndDate="2026-09-30"
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Gerar copy com Gemini" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Não foi encontrado coleta_dados.MD"
+    );
+    expect(screen.getByText(mockReportData.executiveCopy.executiveSummary)).toBeInTheDocument();
   });
 });

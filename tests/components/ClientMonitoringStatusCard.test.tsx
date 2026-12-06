@@ -65,4 +65,50 @@ describe("components/suporte/ClientMonitoringStatusCard", () => {
     expect(screen.getByText("Monitoramento Ativo / Atenção Operacional")).toBeInTheDocument();
     expect(screen.getByText("98.50%")).toBeInTheDocument();
   });
+
+  it("should not label uptime below 99.9% as stable", () => {
+    render(
+      <ClientMonitoringStatusCard
+        summary={{
+          referenceMonth: "2026-12",
+          uptimePercentage: 99.5,
+          totalHealthchecks: 200,
+          successfulHealthchecks: 199,
+          avgResponseTimeMs: null,
+          hasTelemetry: true,
+          lastCheckedAt: null,
+          openCorrectiveIncidents: 0,
+          checklistCompletedCount: 0,
+          checklistTotalCount: 0,
+          completedRoutines: [],
+        }}
+      />
+    );
+
+    expect(screen.getByText("Monitoramento Ativo / Atenção Operacional")).toBeInTheDocument();
+  });
+
+  it("should show unavailable status instead of stable uptime when no telemetry exists", () => {
+    render(
+      <ClientMonitoringStatusCard
+        summary={{
+          referenceMonth: "2026-12",
+          uptimePercentage: null,
+          totalHealthchecks: 0,
+          successfulHealthchecks: 0,
+          avgResponseTimeMs: null,
+          hasTelemetry: false,
+          lastCheckedAt: null,
+          openCorrectiveIncidents: 0,
+          checklistCompletedCount: 0,
+          checklistTotalCount: 0,
+          completedRoutines: [],
+        }}
+      />
+    );
+
+    expect(screen.getByText("Sem dados de monitoramento")).toBeInTheDocument();
+    expect(screen.getByText("Sem dados")).toBeInTheDocument();
+    expect(screen.queryByText("Monitoramento Ativo / Operação Estável")).not.toBeInTheDocument();
+  });
 });

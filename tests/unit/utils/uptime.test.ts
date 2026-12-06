@@ -89,7 +89,7 @@ describe("lib/utils/uptime", () => {
         totalHealthchecks: 0,
         successfulHealthchecks: 0,
         failedHealthchecks: 0,
-        uptimePercentage: 100,
+        uptimePercentage: null,
         avgResponseTimeMs: null,
         hasTelemetry: false,
       });

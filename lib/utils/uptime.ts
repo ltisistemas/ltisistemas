@@ -20,7 +20,7 @@ export interface UptimeSummary {
   totalHealthchecks: number;
   successfulHealthchecks: number;
   failedHealthchecks: number;
-  uptimePercentage: number;
+  uptimePercentage: number | null;
   avgResponseTimeMs: number | null;
   hasTelemetry: boolean;
 }
@@ -191,7 +191,7 @@ export function calculateUptimeSummary(
       totalHealthchecks: 0,
       successfulHealthchecks: 0,
       failedHealthchecks: 0,
-      uptimePercentage: 100,
+      uptimePercentage: null,
       avgResponseTimeMs: null,
       hasTelemetry: false,
     };

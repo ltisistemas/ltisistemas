@@ -22,7 +22,7 @@ export interface PreventiveChecklistCopyItem {
 }
 
 export interface PreventiveCopyInput {
-  uptimePercentage: number;
+  uptimePercentage: number | null;
   totalHealthchecks: number;
   successfulHealthchecks: number;
   failedHealthchecks: number;
@@ -82,7 +82,11 @@ export function generateExecutiveCopy(params: {
   const headline = `Relatório Executivo Mensal de Sustentação & Telemetria — ${companyName}`;
   const greeting = `Prezados Gestores da ${companyName} (A/C ${contactName || "Diretoria e TI"}),`;
 
-  const uptimePct = preventive ? preventive.uptimePercentage : 100;
+  const uptimePct =
+    preventive?.hasTelemetry && preventive.totalHealthchecks > 0
+      ? preventive.uptimePercentage
+      : null;
+  const hasTelemetry = uptimePct !== null;
   const totalChecks = preventive ? preventive.totalHealthchecks : 0;
   const completedChecklist = preventive
     ? preventive.checklistItems.filter((i) => i.isCompleted).length
@@ -96,16 +100,18 @@ export function generateExecutiveCopy(params: {
 
   if (totalTickets === 0) {
     const uptimeLabel =
-      uptimePct >= 99.9
-        ? "estabilidade operacional de 99,9%+ (100% de disponibilidade técnica)"
-        : `disponibilidade operacional de ${uptimePct.toFixed(2)}%`;
+      uptimePct !== null
+        ? `disponibilidade apurada de ${uptimePct.toFixed(2)}%`
+        : "disponibilidade não apurada por ausência de verificações automáticas";
 
-    executiveSummary = `Temos a satisfação de apresentar o relatório de sustentação referente ao período de ${formattedRange}. Durante este intervalo, os sistemas operaram em conformidade absoluta, registrando ${uptimeLabel} e ausência total de incidentes corretivos ou chamados críticos abertos.`;
-    stabilityDiagnostic = `A estabilidade operacional manteve-se no nível máximo de confiabilidade. A ausência de incidentes e o índice de 99,9%+ de estabilidade decorrem diretamente das rotinas de monitoramento contínuo, telemetria preventiva automatizada (${totalChecks} verificações registradas) e manutenção preventiva listadas neste relatório.`;
-    telemetryInsights =
-      totalChecks > 0
-        ? `Nenhuma falha de execução, exceção não tratada ou degradação de serviços foi interceptada pelos agentes de telemetria no período. Foram executadas ${totalChecks} verificações automáticas de saúde com ${preventive?.successfulHealthchecks ?? totalChecks} respostas saudáveis${preventive?.avgResponseTimeMs !== null && preventive?.avgResponseTimeMs !== undefined ? ` e latência média de ${preventive.avgResponseTimeMs} ms` : ""}.`
-        : `Nenhuma falha de execução, exceção não tratada ou degradação de serviços foi interceptada pelos agentes de telemetria no período.`;
+    executiveSummary = `Relatório de sustentação referente ao período de ${formattedRange}. Não foram registrados incidentes corretivos. A ${uptimeLabel}.`;
+    stabilityDiagnostic =
+      uptimePct === null
+        ? "A ausência de chamados corretivos não comprova a disponibilidade do ambiente. Não há verificações automáticas registradas para apurar o uptime deste período."
+        : `Não foram registrados incidentes corretivos. A telemetria registrou ${uptimePct.toFixed(2)}% de disponibilidade em ${totalChecks} verificações automáticas; esse dado descreve as verificações recebidas, sem atribuir causalidade entre monitoramento e ausência de chamados.`;
+    telemetryInsights = hasTelemetry
+      ? `Foram executadas ${totalChecks} verificações automáticas de saúde: ${preventive?.successfulHealthchecks ?? 0} saudáveis e ${preventive?.failedHealthchecks ?? 0} com falha${preventive?.avgResponseTimeMs !== null && preventive?.avgResponseTimeMs !== undefined ? `, com latência média de ${preventive.avgResponseTimeMs} ms` : ""}.`
+      : "Não foram registradas verificações automáticas de saúde no período; portanto, não é possível inferir por telemetria se houve falhas ou degradação.";
     actionPlan = `Recomendamos a manutenção das rotinas preventivas atuais, auditoria contínua de backups/dependências e prosseguimento no plano de evolução contínua das aplicações.`;
   } else {
     const mainOrigin = originBreakdown.length > 0 ? originBreakdown[0] : null;
@@ -129,7 +135,9 @@ export function generateExecutiveCopy(params: {
   }
 
   const preventiveLines: string[] = [
-    `Disponibilidade apurada (Uptime): ${uptimePct.toFixed(2)}% (${preventive?.successfulHealthchecks ?? 0}/${totalChecks} verificações automáticas saudáveis${preventive?.avgResponseTimeMs !== null && preventive?.avgResponseTimeMs !== undefined ? `, latência média de ${preventive.avgResponseTimeMs} ms` : ""}).`,
+    uptimePct !== null
+      ? `Disponibilidade apurada (Uptime): ${uptimePct.toFixed(2)}% (${preventive?.successfulHealthchecks ?? 0}/${totalChecks} verificações automáticas saudáveis${preventive?.avgResponseTimeMs !== null && preventive?.avgResponseTimeMs !== undefined ? `, latência média de ${preventive.avgResponseTimeMs} ms` : ""}).`
+      : "Disponibilidade não apurada: nenhuma verificação automática registrada no período.",
   ];
   if (preventive && preventive.preventiveRoutinesCount > 0) {
     preventiveLines.push(
@@ -145,9 +153,13 @@ export function generateExecutiveCopy(params: {
       const evidence = item.evidenceNote ? ` — Evidência: ${item.evidenceNote}` : "";
       preventiveLines.push(`  • ${statusMark} [${item.category}] ${item.title}${evidence}`);
     });
-  } else {
+  } else if (hasTelemetry) {
     preventiveLines.push(
       `Monitoramento ativo contínuo e rotinas de sustentação preventiva mantidas em operação.`
+    );
+  } else {
+    preventiveLines.push(
+      `Nenhuma rotina preventiva foi registrada no checklist deste período.`
     );
   }
 
@@ -155,7 +167,7 @@ export function generateExecutiveCopy(params: {
 
   // Monta texto formatado integral para e-mail/WhatsApp/Markdown
   const kpiLines = [
-    `- Disponibilidade (Uptime): ${uptimePct.toFixed(2)}% (${totalChecks} verificações automáticas)`,
+    `- Disponibilidade (Uptime): ${uptimePct !== null ? `${uptimePct.toFixed(2)}%` : "não apurada"} (${totalChecks} verificações automáticas)`,
     `- Total de Chamados Processados: ${totalTickets}`,
     `- Chamados Solucionados: ${closedTickets} (${resolutionRate.toFixed(1)}%)`,
     `- Chamados em Andamento: ${openTickets + pendingTickets}`,

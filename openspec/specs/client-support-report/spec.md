@@ -18,15 +18,38 @@ The system SHALL update `report-copy.ts` and `ClientReportView.tsx` to include t
 
 #### Scenario: Narrative when no corrective tickets occurred
 - **WHEN** `correctiveTickets.length === 0` (`totalTickets === 0`) for the selected period
-- **THEN** the executive narrative explicitly highlights that **99,9%+** operational stability (or the computed availability) and the absence of incidents result from continuous monitoring and the preventive maintenance routines listed in the report
+- **THEN** if healthchecks exist, the executive narrative reports their measured availability without claiming that monitoring caused the absence of incidents; if no healthchecks exist, it states that availability was not measured and does not imply operational stability
 
 #### Scenario: Exporting and printing the preventive sustainment block
 - **WHEN** the user views `ClientReportView`, copies the executive text, or prints/generates a PDF
 - **THEN** the **"Sustentação Preventiva, Disponibilidade e Segurança"** section with uptime, automated check totals, and checklist items with evidence notes is rendered and included in the copied text
+
+#### Scenario: Reporting a period without healthchecks
+- **WHEN** no automated healthchecks were recorded for the selected period
+- **THEN** the report shows availability as unavailable rather than `100%`, and explains that the absence of corrective tickets does not establish uptime
 
 ### Requirement: Client Portal Active Monitoring and Preventive Summary
 The system SHALL update `/suporte/cliente` (`app/suporte/cliente/page.tsx`) to display a **"Monitoramento Ativo / Operação Estável"** visual status card showing the current month's `uptimePercentage`, automated verification count, and completed preventive routines summary for the authenticated client.
 
 #### Scenario: Client opens the customer portal
 - **WHEN** an authenticated `CLIENTE` user accesses `/suporte/cliente`
-- **THEN** the portal displays the **"Monitoramento Ativo / Operação Estável"** indicator, monthly uptime percentage, and the summary of completed preventive routines for their account
+- **THEN** the portal displays the measured monthly uptime and completed preventive routines; it shows **"Monitoramento Ativo / Operação Estável"** only when healthcheck telemetry exists and the operational status is stable
+
+#### Scenario: Client portal has no healthcheck telemetry
+- **WHEN** no automated healthchecks were recorded for the current month
+- **THEN** the portal shows **"Sem dados de monitoramento"** and an unavailable uptime instead of reporting `100%` or stable operation
+
+### Requirement: On-demand AI copy based on period evidence
+The system SHALL allow support staff to generate an improved monthly executive copy with Gemini using the selected client's report metrics and only the matching `CLIENTES/{clientId}/PERIODO_{ddMMyyyy}_{ddMMyyyy}/coleta_dados.MD` file. The API key SHALL remain server-side, and the deterministic report SHALL remain available if AI generation fails.
+
+#### Scenario: Support generates copy for one client and period
+- **WHEN** an authenticated support user selects one client and a period with a matching evidence file, then requests Gemini copy
+- **THEN** the server sends the report metrics and that period's evidence to Gemini, preserves the report's fixed indicators, and returns an executive narrative for review, copy, and printing
+
+#### Scenario: Evidence or Gemini is unavailable
+- **WHEN** the matching evidence file or `GEMINI_API_KEY` is missing, or Gemini returns an error
+- **THEN** the action reports an explicit error and the existing deterministic report remains usable
+
+#### Scenario: User requests AI copy without support authorization
+- **WHEN** a user without the support role invokes Gemini copy generation
+- **THEN** the action rejects the request without reading evidence files or calling Gemini

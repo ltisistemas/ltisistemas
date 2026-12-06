@@ -4,7 +4,6 @@ import { useState, useTransition, useMemo } from "react";
 import Link from "next/link";
 import {
   FileBarChart,
-  Calendar,
   Building,
   CheckCircle2,
   AlertTriangle,
@@ -13,6 +12,7 @@ import {
   Printer,
   Layers,
   Sparkles,
+  Loader2,
   ArrowRight,
   TrendingUp,
   Cpu,
@@ -26,9 +26,13 @@ import { StatusBadge } from "./StatusBadge";
 import { TicketTypeBadge } from "./TicketTypeBadge";
 import {
   ClientReportData,
+  generateGeminiExecutiveCopyAction,
   getClientReportAction,
 } from "@/lib/actions/report-actions";
-import { generateExecutiveCopy } from "@/lib/utils/report-copy";
+import {
+  type ExecutiveCopy,
+  generateExecutiveCopy,
+} from "@/lib/utils/report-copy";
 import { SUSTAINMENT_CATEGORY_LABELS } from "@/lib/utils/sustainment-template";
 
 export interface ClientItem {
@@ -70,12 +74,18 @@ export function ClientReportView({
   const [reportData, setReportData] = useState<ClientReportData | null>(
     initialReportData
   );
+  const [geminiCopy, setGeminiCopy] = useState<ExecutiveCopy | null>(null);
+  const [geminiError, setGeminiError] = useState<string | null>(null);
+  const [isGeneratingGemini, setIsGeneratingGemini] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [copied, setCopied] = useState(false);
 
   // Dynamic executive copy based on current SLA toggle state
   const activeExecutiveCopy = useMemo(() => {
     if (!reportData) return null;
+    if (geminiCopy) {
+      return geminiCopy;
+    }
     if (includeSla) {
       return reportData.executiveCopy;
     }
@@ -95,7 +105,7 @@ export function ClientReportView({
       includeSla: false,
       preventive: reportData.preventiveSustainment,
     });
-  }, [reportData, user.company, includeSla]);
+  }, [reportData, user.company, includeSla, geminiCopy]);
 
   // Helper para calcular datas dos presets
   const applyPreset = (type: PeriodPreset) => {
@@ -130,6 +140,8 @@ export function ClientReportView({
   };
 
   const fetchReport = (targetClient: string, sDate: string, eDate: string) => {
+    setGeminiCopy(null);
+    setGeminiError(null);
     startTransition(async () => {
       const res = await getClientReportAction({
         clientId: targetClient === "ALL" ? undefined : targetClient,
@@ -151,6 +163,35 @@ export function ClientReportView({
   const handleClientChange = (newClientId: string) => {
     setClientId(newClientId);
     fetchReport(newClientId, startDate, endDate);
+  };
+
+  const handleGenerateGeminiCopy = async () => {
+    if (!reportData || !isSupport || clientId === "ALL") return;
+
+    setIsGeneratingGemini(true);
+    setGeminiError(null);
+    setGeminiCopy(null);
+    try {
+      const result = await generateGeminiExecutiveCopyAction({
+        clientId,
+        startDate,
+        endDate,
+        includeSla,
+      });
+      if (!result.success || !result.data) {
+        setGeminiError(result.error || "Não foi possível gerar o copy com Gemini.");
+        return;
+      }
+      setGeminiCopy(result.data);
+    } catch (error) {
+      setGeminiError(
+        error instanceof Error
+          ? error.message
+          : "Falha inesperada ao gerar o copy com Gemini."
+      );
+    } finally {
+      setIsGeneratingGemini(false);
+    }
   };
 
   const handleCopyText = async () => {
@@ -221,11 +262,33 @@ export function ClientReportView({
               <input
                 type="checkbox"
                 checked={includeSla}
-                onChange={(e) => setIncludeSla(e.target.checked)}
+                onChange={(e) => {
+                  setIncludeSla(e.target.checked);
+                  setGeminiCopy(null);
+                  setGeminiError(null);
+                }}
                 className="w-4 h-4 text-[#0d6efd] rounded border-gray-300 focus:ring-[#0d6efd] cursor-pointer"
               />
               <span>Exibir / Imprimir com SLA</span>
             </label>
+
+            {isSupport && clientId !== "ALL" && (
+              <button
+                type="button"
+                onClick={handleGenerateGeminiCopy}
+                disabled={!reportData || isPending || isGeneratingGemini}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
+              >
+                {isGeneratingGemini ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>
+                  {isGeneratingGemini ? "Gerando copy..." : "Gerar copy com Gemini"}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -257,6 +320,27 @@ export function ClientReportView({
             </button>
           </div>
         </div>
+
+        {isSupport && clientId !== "ALL" && (
+          <p className="mt-2 text-xs text-gray-500 print:hidden">
+            A geração envia as métricas e o arquivo coleta_dados.MD do período ao Gemini.
+          </p>
+        )}
+
+        {geminiError && (
+          <div
+            role="alert"
+            className="mt-3 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 print:hidden"
+          >
+            {geminiError}
+          </div>
+        )}
+
+        {geminiCopy && !geminiError && (
+          <p role="status" className="mt-3 text-sm text-violet-700 print:hidden">
+            Copy gerado com Gemini usando as métricas e as evidências manuais deste período.
+          </p>
+        )}
 
         {/* Feedback visual de cópia */}
         {copied && (
@@ -592,17 +676,50 @@ export function ClientReportView({
                       Evidências de observabilidade contínua, disponibilidade de produção e checklist contratual do período.
                     </p>
                   </div>
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-[#198754] border border-emerald-200">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+                    reportData.preventiveSustainment.hasTelemetry
+                      ? "bg-emerald-50 text-[#198754] border-emerald-200"
+                      : "bg-gray-50 text-gray-600 border-gray-200"
+                  }`}>
+                    {reportData.preventiveSustainment.hasTelemetry && (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
                     <span>
-                      Uptime {reportData.preventiveSustainment.uptimePercentage.toFixed(2)}%
+                      Uptime {reportData.preventiveSustainment.hasTelemetry &&
+                      reportData.preventiveSustainment.uptimePercentage !== null
+                        ? `${reportData.preventiveSustainment.uptimePercentage.toFixed(2)}%`
+                        : "sem dados"}
                     </span>
                   </span>
                 </div>
 
                 {reportData.metrics.totalTickets === 0 && (
-                  <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                    <strong>Operação Estável (99,9%+):</strong> A ausência de chamados corretivos neste período decorre das rotinas de monitoramento contínuo e manutenção preventiva executadas pela equipe LTI Sistemas.
+                  <div className={`p-3.5 rounded-lg border text-xs ${
+                    !reportData.preventiveSustainment.hasTelemetry
+                      ? "bg-gray-50 border-gray-200 text-gray-700"
+                      : reportData.preventiveSustainment.uptimePercentage !== null &&
+                        reportData.preventiveSustainment.uptimePercentage >= 99.9
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : "bg-amber-50 border-amber-200 text-amber-900"
+                  }`}>
+                    {!reportData.preventiveSustainment.hasTelemetry ? (
+                      <>
+                        <strong>Sem dados de telemetria:</strong> não foram registradas verificações automáticas neste período. A ausência de chamados corretivos não permite concluir o uptime.
+                      </>
+                    ) : reportData.preventiveSustainment.uptimePercentage !== null &&
+                      reportData.preventiveSustainment.uptimePercentage >= 99.9 ? (
+                      <>
+                        <strong>Sem chamados corretivos:</strong> a telemetria apurou{" "}
+                        {reportData.preventiveSustainment.uptimePercentage.toFixed(2)}% de disponibilidade em{" "}
+                        {reportData.preventiveSustainment.totalHealthchecks} verificações.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Atenção à disponibilidade:</strong> embora não haja chamados corretivos, a telemetria apurou{" "}
+                        {reportData.preventiveSustainment.uptimePercentage?.toFixed(2) ?? "—"}% em{" "}
+                        {reportData.preventiveSustainment.totalHealthchecks} verificações.
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -611,8 +728,13 @@ export function ClientReportView({
                     <span className="block text-[11px] font-medium text-gray-500">
                       Disponibilidade
                     </span>
-                    <span className="text-lg font-bold text-[#198754]">
-                      {reportData.preventiveSustainment.uptimePercentage.toFixed(2)}%
+                    <span className={`text-lg font-bold ${
+                      reportData.preventiveSustainment.hasTelemetry ? "text-[#198754]" : "text-gray-500"
+                    }`}>
+                      {reportData.preventiveSustainment.hasTelemetry &&
+                      reportData.preventiveSustainment.uptimePercentage !== null
+                        ? `${reportData.preventiveSustainment.uptimePercentage.toFixed(2)}%`
+                        : "Sem dados"}
                     </span>
                   </div>
                   <div className="p-3 rounded-lg bg-gray-50 border border-gray-200">

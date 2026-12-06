@@ -10,8 +10,24 @@ interface ClientMonitoringStatusCardProps {
 export function ClientMonitoringStatusCard({
   summary,
 }: ClientMonitoringStatusCardProps) {
+  const hasTelemetry =
+    summary.hasTelemetry && summary.uptimePercentage !== null;
   const isStable =
-    summary.openCorrectiveIncidents === 0 && summary.uptimePercentage >= 99;
+    hasTelemetry &&
+    summary.uptimePercentage !== null &&
+    summary.openCorrectiveIncidents === 0 &&
+    summary.uptimePercentage >= 99.9;
+  const hasAttention = summary.openCorrectiveIncidents > 0 || (hasTelemetry && !isStable);
+  const statusLabel = hasAttention
+    ? "Monitoramento Ativo / Atenção Operacional"
+    : !hasTelemetry
+    ? "Sem dados de monitoramento"
+    : "Monitoramento Ativo / Operação Estável";
+  const statusColor = hasAttention
+    ? "bg-amber-50 text-amber-800 border-amber-200"
+    : !hasTelemetry
+    ? "bg-gray-50 text-gray-600 border-gray-200"
+    : "bg-emerald-50 text-emerald-700 border-emerald-200";
 
   return (
     <section
@@ -23,41 +39,45 @@ export function ClientMonitoringStatusCard({
           <div className="flex items-start gap-3">
             <div
               className={`p-2.5 rounded-xl border ${
-                isStable
-                  ? "bg-emerald-50 text-emerald-600 border-emerald-200"
-                  : "bg-amber-50 text-amber-600 border-amber-200"
+                hasAttention
+                  ? "bg-amber-50 text-amber-600 border-amber-200"
+                  : !hasTelemetry
+                  ? "bg-gray-50 text-gray-500 border-gray-200"
+                  : "bg-emerald-50 text-emerald-600 border-emerald-200"
               }`}
             >
-              {isStable ? (
-                <ShieldCheck className="w-6 h-6" />
-              ) : (
+              {hasAttention ? (
                 <AlertTriangle className="w-6 h-6" />
-              )}
+              ) : !hasTelemetry ? (
+                <Activity className="w-6 h-6" />
+              ) : isStable ? (
+                <ShieldCheck className="w-6 h-6" />
+              ) : null}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                    isStable
-                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                      : "bg-amber-50 text-amber-800 border-amber-200"
-                  }`}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${statusColor}`}
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      isStable ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                      hasAttention
+                        ? "bg-amber-500"
+                        : !hasTelemetry
+                        ? "bg-gray-400"
+                        : "bg-emerald-500 animate-pulse"
                     }`}
                   />
-                  {isStable
-                    ? "Monitoramento Ativo / Operação Estável"
-                    : "Monitoramento Ativo / Atenção Operacional"}
+                  {statusLabel}
                 </span>
                 <span className="text-xs text-gray-400 font-mono">
                   Competência {summary.referenceMonth}
                 </span>
               </div>
               <p className="text-xs text-gray-600 mt-1.5">
-                Acompanhamento contínuo de disponibilidade, integridade do ambiente de produção e rotinas preventivas contratadas.
+                {hasTelemetry
+                  ? "Acompanhamento contínuo de disponibilidade, integridade do ambiente de produção e rotinas preventivas contratadas."
+                  : "Nenhuma verificação automática foi registrada nesta competência; a disponibilidade não foi apurada."}
               </p>
             </div>
           </div>
@@ -72,12 +92,20 @@ export function ClientMonitoringStatusCard({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-100">
+          <div
+            className={`p-3.5 rounded-xl border ${
+              hasTelemetry
+                ? "bg-emerald-50/50 border-emerald-100"
+                : "bg-gray-50 border-gray-200"
+            }`}
+          >
             <span className="text-[11px] font-medium text-gray-500 block">
               Disponibilidade do Mês (Uptime)
             </span>
-            <span className="text-2xl font-bold text-emerald-700">
-              {summary.uptimePercentage.toFixed(2)}%
+            <span className={`text-2xl font-bold ${hasTelemetry ? "text-emerald-700" : "text-gray-500"}`}>
+              {summary.hasTelemetry && summary.uptimePercentage !== null
+                ? `${summary.uptimePercentage.toFixed(2)}%`
+                : "Sem dados"}
             </span>
           </div>
 
