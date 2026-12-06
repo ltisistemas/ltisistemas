@@ -29,6 +29,7 @@ import {
   getClientReportAction,
 } from "@/lib/actions/report-actions";
 import { generateExecutiveCopy } from "@/lib/utils/report-copy";
+import { SUSTAINMENT_CATEGORY_LABELS } from "@/lib/utils/sustainment-template";
 
 export interface ClientItem {
   id: string;
@@ -92,6 +93,7 @@ export function ClientReportView({
       originBreakdown: reportData.originBreakdown,
       topScreens: reportData.topScreens,
       includeSla: false,
+      preventive: reportData.preventiveSustainment,
     });
   }, [reportData, user.company, includeSla]);
 
@@ -562,8 +564,125 @@ export function ClientReportView({
                   </h3>
                   <p>{activeExecutiveCopy?.actionPlan || reportData.executiveCopy.actionPlan}</p>
                 </div>
+
+                {/* 5. Sustentação Preventiva, Disponibilidade e Segurança */}
+                <div className="p-3.5 rounded-lg bg-emerald-50/50 border border-emerald-200/80">
+                  <h3 className="text-xs font-bold text-emerald-950 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#198754]" />
+                    5. Sustentação Preventiva, Disponibilidade e Segurança
+                  </h3>
+                  <p className="whitespace-pre-line">
+                    {activeExecutiveCopy?.preventiveSustainment ||
+                      reportData.executiveCopy.preventiveSustainment}
+                  </p>
+                </div>
               </div>
             </div>
+
+            {/* Painel Executivo: Sustentação Preventiva, Disponibilidade e Segurança */}
+            {reportData.preventiveSustainment && (
+              <div className="p-5 rounded-xl bg-white border border-emerald-200 shadow-xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#198754]" />
+                      <span>Sustentação Preventiva, Disponibilidade e Segurança</span>
+                    </h3>
+                    <p className="text-xs text-gray-500">
+                      Evidências de observabilidade contínua, disponibilidade de produção e checklist contratual do período.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-[#198754] border border-emerald-200">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      Uptime {reportData.preventiveSustainment.uptimePercentage.toFixed(2)}%
+                    </span>
+                  </span>
+                </div>
+
+                {reportData.metrics.totalTickets === 0 && (
+                  <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                    <strong>Operação Estável (99,9%+):</strong> A ausência de chamados corretivos neste período decorre das rotinas de monitoramento contínuo e manutenção preventiva executadas pela equipe LTI Sistemas.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-lg bg-gray-50 border border-gray-200">
+                    <span className="block text-[11px] font-medium text-gray-500">
+                      Disponibilidade
+                    </span>
+                    <span className="text-lg font-bold text-[#198754]">
+                      {reportData.preventiveSustainment.uptimePercentage.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-lg bg-gray-50 border border-gray-200">
+                    <span className="block text-[11px] font-medium text-gray-500">
+                      Verificações Automáticas
+                    </span>
+                    <span className="text-lg font-bold text-gray-900">
+                      {reportData.preventiveSustainment.totalHealthchecks}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-lg bg-gray-50 border border-gray-200">
+                    <span className="block text-[11px] font-medium text-gray-500">
+                      Latência Média
+                    </span>
+                    <span className="text-lg font-bold text-gray-900">
+                      {reportData.preventiveSustainment.avgResponseTimeMs !== null
+                        ? `${reportData.preventiveSustainment.avgResponseTimeMs} ms`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-lg bg-gray-50 border border-gray-200">
+                    <span className="block text-[11px] font-medium text-gray-500">
+                      Checklist Contratual
+                    </span>
+                    <span className="text-lg font-bold text-[#0d6efd]">
+                      {reportData.preventiveSustainment.checklistCompletedCount}/
+                      {reportData.preventiveSustainment.checklistTotalCount}
+                    </span>
+                  </div>
+                </div>
+
+                {reportData.preventiveSustainment.checklistItems.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                      Rotinas Preventivas do Período
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {reportData.preventiveSustainment.checklistItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-3 rounded-lg border border-gray-200 bg-gray-50/70 text-xs flex items-start gap-2.5"
+                        >
+                          <CheckCircle2
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              item.isCompleted ? "text-[#198754]" : "text-gray-300"
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 mb-0.5">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-white border border-gray-200 text-gray-700">
+                                {SUSTAINMENT_CATEGORY_LABELS[item.category] || item.category}
+                              </span>
+                              <span className="text-[10px] text-gray-400">
+                                {item.referenceMonth}
+                              </span>
+                            </div>
+                            <p className="font-semibold text-gray-900">{item.title}</p>
+                            {item.evidenceNote && (
+                              <p className="text-[11px] text-gray-600 mt-0.5">
+                                Evidência: {item.evidenceNote}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Painel Duplo: Distribuição por Origem & Top Telas */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

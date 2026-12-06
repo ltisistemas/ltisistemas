@@ -9,8 +9,13 @@ import {
   ProposalStatus,
   UserStatus,
   NfseStatus,
+  SustainmentCategory,
 } from "@prisma/client";
 import { ActionResult } from "./auth-actions";
+import {
+  SUSTAINMENT_LARAVEL_ANGULAR_TEMPLATE,
+  isValidReferenceMonth,
+} from "../utils/sustainment-template";
 
 export interface ClientFinancialSummary {
   activeMrr: number;
@@ -878,5 +883,295 @@ export async function deleteProposalAction(
   } catch (error: any) {
     console.error("deleteProposalAction error:", error);
     return { success: false, error: error.message || "Falha ao remover proposta comercial." };
+  }
+}
+
+// -------------------------------------------------------------
+// SUSTENTAÇÃO PREVENTIVA (CHECKLIST MENSAL POR CONTRATO)
+// -------------------------------------------------------------
+
+export interface SustainmentChecklistItemData {
+  id: string;
+  contractId: string;
+  contractTitle?: string;
+  referenceMonth: string;
+  category: SustainmentCategory;
+  title: string;
+  isCompleted: boolean;
+  completedAt: Date | null;
+  evidenceNote: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export async function getSustainmentChecklistAction(params: {
+  clientId: string;
+  contractId?: string;
+  referenceMonth?: string;
+}): Promise<ActionResult<SustainmentChecklistItemData[]>> {
+  try {
+    const session = await requireSession();
+    if (session.role !== "SUPORTE" && session.userId !== params.clientId) {
+      return {
+        success: false,
+        error: "Acesso negado. Você só pode visualizar dados da sua própria conta.",
+      };
+    }
+
+    const items = await prisma.sustainmentChecklistItem.findMany({
+      where: {
+        contract: { userId: params.clientId },
+        ...(params.contractId ? { contractId: params.contractId } : {}),
+        ...(params.referenceMonth ? { referenceMonth: params.referenceMonth.trim() } : {}),
+      },
+      include: {
+        contract: { select: { title: true } },
+      },
+      orderBy: [{ createdAt: "asc" }],
+    });
+
+    return {
+      success: true,
+      data: items.map((item) => ({
+        id: item.id,
+        contractId: item.contractId,
+        contractTitle: item.contract?.title,
+        referenceMonth: item.referenceMonth,
+        category: item.category,
+        title: item.title,
+        isCompleted: item.isCompleted,
+        completedAt: item.completedAt,
+        evidenceNote: item.evidenceNote,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+      })),
+    };
+  } catch (error: any) {
+    console.error("getSustainmentChecklistAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao carregar checklist de sustentação preventiva.",
+    };
+  }
+}
+
+export async function applySustainmentTemplateAction(params: {
+  contractId: string;
+  referenceMonth: string;
+}): Promise<
+  ActionResult<{
+    createdCount: number;
+    skippedCount: number;
+    items: SustainmentChecklistItemData[];
+  }>
+> {
+  try {
+    await ensureSupportSession();
+
+    const referenceMonth = params.referenceMonth?.trim();
+    if (!params.contractId || !referenceMonth || !isValidReferenceMonth(referenceMonth)) {
+      return {
+        success: false,
+        error: "Contrato e mês de referência válido (AAAA-MM) são obrigatórios.",
+      };
+    }
+
+    const contract = await prisma.clientContract.findUnique({
+      where: { id: params.contractId },
+      select: { id: true, title: true },
+    });
+
+    if (!contract) {
+      return { success: false, error: "Contrato não encontrado." };
+    }
+
+    const existing = await prisma.sustainmentChecklistItem.findMany({
+      where: { contractId: contract.id, referenceMonth },
+      select: { title: true },
+    });
+
+    const existingTitles = new Set(existing.map((e) => e.title.trim().toLowerCase()));
+    const missingItems = SUSTAINMENT_LARAVEL_ANGULAR_TEMPLATE.filter(
+      (tpl) => !existingTitles.has(tpl.title.trim().toLowerCase())
+    );
+
+    for (const item of missingItems) {
+      await prisma.sustainmentChecklistItem.create({
+        data: {
+          contractId: contract.id,
+          referenceMonth,
+          category: item.category,
+          title: item.title,
+          isCompleted: false,
+        },
+      });
+    }
+
+    const allItems = await prisma.sustainmentChecklistItem.findMany({
+      where: { contractId: contract.id, referenceMonth },
+      orderBy: [{ createdAt: "asc" }],
+    });
+
+    return {
+      success: true,
+      data: {
+        createdCount: missingItems.length,
+        skippedCount: SUSTAINMENT_LARAVEL_ANGULAR_TEMPLATE.length - missingItems.length,
+        items: allItems.map((i) => ({
+          id: i.id,
+          contractId: i.contractId,
+          contractTitle: contract.title,
+          referenceMonth: i.referenceMonth,
+          category: i.category,
+          title: i.title,
+          isCompleted: i.isCompleted,
+          completedAt: i.completedAt,
+          evidenceNote: i.evidenceNote,
+          createdAt: i.createdAt,
+          updatedAt: i.updatedAt,
+        })),
+      },
+    };
+  } catch (error: any) {
+    console.error("applySustainmentTemplateAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao aplicar template mensal de sustentação.",
+    };
+  }
+}
+
+export async function createSustainmentChecklistItemAction(params: {
+  contractId: string;
+  referenceMonth: string;
+  category: SustainmentCategory;
+  title: string;
+  evidenceNote?: string;
+}): Promise<ActionResult<{ id: string }>> {
+  try {
+    await ensureSupportSession();
+
+    const referenceMonth = params.referenceMonth?.trim();
+    const title = params.title?.trim();
+
+    if (!params.contractId || !referenceMonth || !isValidReferenceMonth(referenceMonth) || !title) {
+      return {
+        success: false,
+        error: "Contrato, mês (AAAA-MM) e título da rotina são obrigatórios.",
+      };
+    }
+
+    const created = await prisma.sustainmentChecklistItem.create({
+      data: {
+        contractId: params.contractId,
+        referenceMonth,
+        category: params.category || SustainmentCategory.UPTIME,
+        title,
+        isCompleted: false,
+        evidenceNote: params.evidenceNote?.trim() || null,
+      },
+      select: { id: true },
+    });
+
+    return { success: true, data: { id: created.id } };
+  } catch (error: any) {
+    console.error("createSustainmentChecklistItemAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao criar item de sustentação preventiva.",
+    };
+  }
+}
+
+export async function toggleSustainmentChecklistItemAction(params: {
+  id: string;
+  isCompleted: boolean;
+  evidenceNote?: string;
+}): Promise<ActionResult<SustainmentChecklistItemData>> {
+  try {
+    await ensureSupportSession();
+
+    const dataToUpdate: {
+      isCompleted: boolean;
+      completedAt: Date | null;
+      evidenceNote?: string | null;
+    } = {
+      isCompleted: Boolean(params.isCompleted),
+      completedAt: params.isCompleted ? new Date() : null,
+    };
+
+    if (params.evidenceNote !== undefined) {
+      dataToUpdate.evidenceNote = params.evidenceNote.trim() || null;
+    }
+
+    const updated = await prisma.sustainmentChecklistItem.update({
+      where: { id: params.id },
+      data: dataToUpdate,
+    });
+
+    return {
+      success: true,
+      data: {
+        id: updated.id,
+        contractId: updated.contractId,
+        referenceMonth: updated.referenceMonth,
+        category: updated.category,
+        title: updated.title,
+        isCompleted: updated.isCompleted,
+        completedAt: updated.completedAt,
+        evidenceNote: updated.evidenceNote,
+        createdAt: updated.createdAt,
+        updatedAt: updated.updatedAt,
+      },
+    };
+  } catch (error: any) {
+    console.error("toggleSustainmentChecklistItemAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao atualizar status do item preventivo.",
+    };
+  }
+}
+
+export async function updateSustainmentChecklistEvidenceAction(params: {
+  id: string;
+  evidenceNote: string;
+}): Promise<ActionResult<{ id: string; evidenceNote: string | null }>> {
+  try {
+    await ensureSupportSession();
+
+    const updated = await prisma.sustainmentChecklistItem.update({
+      where: { id: params.id },
+      data: { evidenceNote: params.evidenceNote?.trim() || null },
+      select: { id: true, evidenceNote: true },
+    });
+
+    return { success: true, data: updated };
+  } catch (error: any) {
+    console.error("updateSustainmentChecklistEvidenceAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao salvar evidência técnica.",
+    };
+  }
+}
+
+export async function deleteSustainmentChecklistItemAction(
+  id: string
+): Promise<ActionResult<{ deleted: boolean }>> {
+  try {
+    await ensureSupportSession();
+
+    await prisma.sustainmentChecklistItem.delete({
+      where: { id },
+    });
+
+    return { success: true, data: { deleted: true } };
+  } catch (error: any) {
+    console.error("deleteSustainmentChecklistItemAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao remover item do checklist preventivo.",
+    };
   }
 }

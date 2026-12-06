@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ClientReportView } from "@/components/suporte/ClientReportView";
-import { Role, TicketStatus, TicketType, IncidentOrigin } from "@prisma/client";
+import { Role, TicketStatus, TicketType, IncidentOrigin, SustainmentCategory } from "@prisma/client";
 import { SessionPayload } from "@/lib/auth/session";
 import { ClientReportData } from "@/lib/actions/report-actions";
 
@@ -48,6 +48,29 @@ describe("components/suporte/ClientReportView", () => {
     topScreens: [
       { screenName: "Checkout", count: 2, percentage: 100 },
     ],
+    preventiveSustainment: {
+      uptimePercentage: 99.95,
+      totalHealthchecks: 120,
+      successfulHealthchecks: 119,
+      failedHealthchecks: 1,
+      avgResponseTimeMs: 44,
+      preventiveRoutinesCount: 2,
+      hasTelemetry: true,
+      checklistCompletedCount: 1,
+      checklistTotalCount: 1,
+      checklistItems: [
+        {
+          id: "chk_1",
+          contractTitle: "Sustentação Alpha",
+          referenceMonth: "2026-09",
+          category: SustainmentCategory.BACKUP,
+          title: "Validação de backups cPanel",
+          isCompleted: true,
+          completedAt: new Date("2026-09-15T10:00:00Z"),
+          evidenceNote: "Backup validado com sucesso",
+        },
+      ],
+    },
     executiveCopy: {
       headline: "Relatório Executivo Mensal de Sustentação & Telemetria — Empresa Alpha",
       greeting: "Prezados Gestores da Empresa Alpha (A/C João),",
@@ -55,6 +78,7 @@ describe("components/suporte/ClientReportView", () => {
       stabilityDiagnostic: "Alta estabilidade com resolução rápida.",
       telemetryInsights: "6 ocorrências interceptadas e deduplicadas.",
       actionPlan: "Manter rotinas preventivas de testes.",
+      preventiveSustainment: "Disponibilidade apurada (Uptime): 99.95%",
       fullFormattedText: "Texto completo do relatório executivo",
     },
     tickets: [
@@ -159,5 +183,35 @@ describe("components/suporte/ClientReportView", () => {
 
     const past90Btn = screen.getByRole("button", { name: "Últimos 90 Dias" });
     fireEvent.click(past90Btn);
+  });
+
+  it("should render preventive sustainment block and zero-incident stability callout", () => {
+    const zeroIncidentReport: ClientReportData = {
+      ...mockReportData,
+      metrics: {
+        ...mockReportData.metrics,
+        totalTickets: 0,
+        closedTickets: 0,
+      },
+      tickets: [],
+    };
+
+    render(
+      <ClientReportView
+        user={supportUser}
+        clients={clients}
+        initialReportData={zeroIncidentReport}
+        initialStartDate="2026-09-01"
+        initialEndDate="2026-09-30"
+      />
+    );
+
+    expect(
+      screen.getByText("Sustentação Preventiva, Disponibilidade e Segurança")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Uptime 99.95%")).toBeInTheDocument();
+    expect(screen.getByText("Validação de backups cPanel")).toBeInTheDocument();
+    expect(screen.getByText(/Backup validado com sucesso/i)).toBeInTheDocument();
+    expect(screen.getByText(/Operação Estável \(99,9%\+\):/i)).toBeInTheDocument();
   });
 });

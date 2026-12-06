@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { getClientReportAction } from "@/lib/actions/report-actions";
+import { getClientReportAction, getClientSustainmentPortalSummaryAction } from "@/lib/actions/report-actions";
 import { generateExecutiveCopy } from "@/lib/utils/report-copy";
 import { prisma } from "@/lib/db/prisma";
-import { Role, TicketStatus, IncidentOrigin } from "@prisma/client";
+import { Role, TicketStatus, IncidentOrigin, IncidentEventType, SustainmentCategory } from "@prisma/client";
 import * as sessionModule from "@/lib/auth/session";
 
 describe("lib/actions/report-actions", () => {
@@ -33,7 +33,50 @@ describe("lib/actions/report-actions", () => {
       expect(copy.stabilityDiagnostic).toContain("estabilidade operacional");
       expect(copy.telemetryInsights).toContain("Nenhuma falha de execução");
       expect(copy.actionPlan).toContain("manutenção das rotinas preventivas");
+      expect(copy.stabilityDiagnostic).toContain("99,9%+");
+      expect(copy.preventiveSustainment).toContain("100.00%");
+      expect(copy.fullFormattedText).toContain("Sustentação Preventiva, Disponibilidade e Segurança");
       expect(copy.fullFormattedText).toContain("Total de Chamados Processados: 0");
+    });
+
+    it("should list completed checklist items and evidence in preventive block", () => {
+      const copy = generateExecutiveCopy({
+        companyName: "APOSCHESF",
+        contactName: "Diretoria",
+        formattedRange: "01/12/2026 até 31/12/2026",
+        totalTickets: 0,
+        closedTickets: 0,
+        openTickets: 0,
+        pendingTickets: 0,
+        resolutionRate: 100,
+        slaComplianceRate: 100,
+        totalOccurrences: 0,
+        originBreakdown: [],
+        topScreens: [],
+        preventive: {
+          uptimePercentage: 100,
+          totalHealthchecks: 120,
+          successfulHealthchecks: 120,
+          failedHealthchecks: 0,
+          avgResponseTimeMs: 42,
+          preventiveRoutinesCount: 4,
+          hasTelemetry: true,
+          checklistItems: [
+            {
+              category: "BACKUP",
+              title: "Validação de backups cPanel",
+              isCompleted: true,
+              evidenceNote: "Snapshot 03:00 validado",
+            },
+          ],
+        },
+      });
+
+      expect(copy.telemetryInsights).toContain("120 verificações automáticas");
+      expect(copy.telemetryInsights).toContain("42 ms");
+      expect(copy.preventiveSustainment).toContain("1/1 rotinas concluídas");
+      expect(copy.preventiveSustainment).toContain("Snapshot 03:00 validado");
+      expect(copy.fullFormattedText).toContain("Validação de backups cPanel");
     });
 
     it("should generate detailed diagnostics when tickets and occurrences exist", () => {
@@ -105,6 +148,7 @@ describe("lib/actions/report-actions", () => {
       } as any);
 
       const findManySpy = vi.spyOn(prisma.ticket, "findMany").mockResolvedValue([]);
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany").mockResolvedValue([]);
 
       const res = await getClientReportAction({
         clientId: "other_user_id_which_should_be_ignored",
@@ -190,6 +234,8 @@ describe("lib/actions/report-actions", () => {
         } as any,
       ]);
 
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany").mockResolvedValue([]);
+
       const res = await getClientReportAction({
         clientId: "cli_200",
         startDate: "2026-09-01",
@@ -208,6 +254,103 @@ describe("lib/actions/report-actions", () => {
       expect(res.data?.originBreakdown.length).toBe(3);
       expect(res.data?.topScreens.length).toBe(3);
       expect(res.data?.executiveCopy.fullFormattedText).toContain("Varejo Total");
+    });
+
+    it("should isolate HEALTHCHECK pings from corrective tickets and aggregate checklist", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
+        userId: "sup_1",
+        name: "Suporte",
+        email: "sup@lti.com",
+        company: "LTI Sistemas",
+        role: Role.SUPORTE,
+      });
+
+      vi.spyOn(prisma.user, "findUnique").mockResolvedValue({
+        id: "cli_aposchesf",
+        name: "Gestor APOSCHESF",
+        email: "ti@aposchesf.org.br",
+        company: "APOSCHESF",
+        contractNumber: "CTR-APOS-01",
+      } as any);
+
+      vi.spyOn(prisma.ticket, "findMany").mockResolvedValue([
+        {
+          id: "hc_1",
+          ticketNumber: 500,
+          title: "Monitoramento Preventivo",
+          screenName: "Monitoramento Preventivo",
+          eventType: IncidentEventType.HEALTHCHECK,
+          status: TicketStatus.FECHADO,
+          origin: IncidentOrigin.INFRA,
+          occurrenceCount: 2,
+          slaDueAt: new Date("2026-12-05T06:00:00Z"),
+          createdAt: new Date("2026-12-05T06:00:00Z"),
+          updatedAt: new Date("2026-12-05T06:00:00Z"),
+          occurrences: [
+            { id: "o1", isHealthy: true, responseTimeMs: 40, payload: null },
+            { id: "o2", isHealthy: true, responseTimeMs: 60, payload: null },
+          ],
+          user: { id: "cli_aposchesf", name: "Gestor", company: "APOSCHESF", email: "ti@aposchesf.org.br" },
+        } as any,
+      ]);
+
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany").mockResolvedValue([
+        {
+          id: "chk_1",
+          contract: { title: "Sustentação APOSCHESF" },
+          referenceMonth: "2026-12",
+          category: SustainmentCategory.BACKUP,
+          title: "Validação de backups cPanel",
+          isCompleted: true,
+          completedAt: new Date("2026-12-05T10:00:00Z"),
+          evidenceNote: "Backup íntegro",
+        } as any,
+      ]);
+
+      const res = await getClientReportAction({
+        clientId: "cli_aposchesf",
+        startDate: "2026-12-01",
+        endDate: "2026-12-31",
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.data?.metrics.totalTickets).toBe(0);
+      expect(res.data?.preventiveSustainment.uptimePercentage).toBe(100);
+      expect(res.data?.preventiveSustainment.totalHealthchecks).toBe(2);
+      expect(res.data?.preventiveSustainment.avgResponseTimeMs).toBe(50);
+      expect(res.data?.preventiveSustainment.checklistCompletedCount).toBe(1);
+      expect(res.data?.executiveCopy.stabilityDiagnostic).toContain("99,9%+");
+    });
+  });
+
+  describe("getClientSustainmentPortalSummaryAction", () => {
+    it("should return active monitoring summary for CLIENTE portal", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
+        userId: "cli_aposchesf",
+        name: "Gestor",
+        email: "ti@aposchesf.org.br",
+        company: "APOSCHESF",
+        role: Role.CLIENTE,
+      });
+
+      vi.spyOn(prisma.user, "findUnique").mockResolvedValue({
+        id: "cli_aposchesf",
+        name: "Gestor",
+        email: "ti@aposchesf.org.br",
+        company: "APOSCHESF",
+        contractNumber: "CTR-1",
+      } as any);
+      vi.spyOn(prisma.ticket, "findMany").mockResolvedValue([]);
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany").mockResolvedValue([]);
+      vi.spyOn(prisma.ticket, "findFirst").mockResolvedValue({
+        lastOccurrenceAt: new Date("2026-12-05T12:00:00Z"),
+      } as any);
+
+      const res = await getClientSustainmentPortalSummaryAction();
+      expect(res.success).toBe(true);
+      expect(res.data?.uptimePercentage).toBe(100);
+      expect(res.data?.openCorrectiveIncidents).toBe(0);
+      expect(res.data?.lastCheckedAt).toBeInstanceOf(Date);
     });
   });
 });

@@ -3,6 +3,7 @@ import {
   sanitizePayload,
   normalizeErrorMessage,
   generateIncidentFingerprint,
+  resolveIncidentFingerprint,
 } from "@/lib/utils/incident-fingerprint";
 
 describe("lib/utils/incident-fingerprint", () => {
@@ -103,6 +104,32 @@ describe("lib/utils/incident-fingerprint", () => {
 
       expect(fpA).not.toEqual(fpB);
       expect(fpA).not.toEqual(fpC);
+    });
+  });
+
+  describe("resolveIncidentFingerprint", () => {
+    it("should prefer trimmed explicit fingerprint when supplied", () => {
+      const fp = resolveIncidentFingerprint({
+        explicitFingerprint: "  aposchesf-health-2026-12-05  ",
+        userId: "user_A",
+        origin: "INFRA",
+        screenName: "Monitoramento Preventivo",
+        title: "Healthcheck",
+      });
+
+      expect(fp).toBe("aposchesf-health-2026-12-05");
+    });
+
+    it("should fall back to generated hash when explicit fingerprint is empty", () => {
+      const fp = resolveIncidentFingerprint({
+        explicitFingerprint: "   ",
+        userId: "user_A",
+        origin: "BACK",
+        screenName: "Checkout",
+        title: "Erro 500",
+      });
+
+      expect(fp).toHaveLength(64);
     });
   });
 });

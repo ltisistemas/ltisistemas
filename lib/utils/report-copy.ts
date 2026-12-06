@@ -13,6 +13,25 @@ export interface ScreenStat {
   percentage: number;
 }
 
+export interface PreventiveChecklistCopyItem {
+  category: string;
+  title: string;
+  isCompleted: boolean;
+  evidenceNote?: string | null;
+  completedAt?: Date | string | null;
+}
+
+export interface PreventiveCopyInput {
+  uptimePercentage: number;
+  totalHealthchecks: number;
+  successfulHealthchecks: number;
+  failedHealthchecks: number;
+  avgResponseTimeMs: number | null;
+  preventiveRoutinesCount: number;
+  hasTelemetry: boolean;
+  checklistItems: PreventiveChecklistCopyItem[];
+}
+
 export interface ExecutiveCopy {
   headline: string;
   greeting: string;
@@ -20,6 +39,7 @@ export interface ExecutiveCopy {
   stabilityDiagnostic: string;
   telemetryInsights: string;
   actionPlan: string;
+  preventiveSustainment: string;
   fullFormattedText: string;
 }
 
@@ -40,6 +60,7 @@ export function generateExecutiveCopy(params: {
   originBreakdown: OriginStat[];
   topScreens: ScreenStat[];
   includeSla?: boolean;
+  preventive?: PreventiveCopyInput;
 }): ExecutiveCopy {
   const {
     companyName,
@@ -55,10 +76,18 @@ export function generateExecutiveCopy(params: {
     originBreakdown,
     topScreens,
     includeSla = true,
+    preventive,
   } = params;
 
   const headline = `Relatório Executivo Mensal de Sustentação & Telemetria — ${companyName}`;
   const greeting = `Prezados Gestores da ${companyName} (A/C ${contactName || "Diretoria e TI"}),`;
+
+  const uptimePct = preventive ? preventive.uptimePercentage : 100;
+  const totalChecks = preventive ? preventive.totalHealthchecks : 0;
+  const completedChecklist = preventive
+    ? preventive.checklistItems.filter((i) => i.isCompleted).length
+    : 0;
+  const totalChecklist = preventive ? preventive.checklistItems.length : 0;
 
   let executiveSummary = "";
   let stabilityDiagnostic = "";
@@ -66,10 +95,18 @@ export function generateExecutiveCopy(params: {
   let actionPlan = "";
 
   if (totalTickets === 0) {
-    executiveSummary = `Temos a satisfação de apresentar o relatório de sustentação referente ao período de ${formattedRange}. Durante este intervalo, os sistemas operaram em conformidade absoluta, registrando 100% de disponibilidade técnica sem abertura de chamados ou incidentes críticos reportados.`;
-    stabilityDiagnostic = `A estabilidade operacional manteve-se no nível máximo de confiabilidade. O monitoramento contínuo e a telemetria preventiva atuaram silenciosamente na blindagem dos ambientes de produção.`;
-    telemetryInsights = `Nenhuma falha de execução, exceção não tratada ou degradação de serviços foi interceptada pelos agentes de telemetria no período.`;
-    actionPlan = `Recomendamos a manutenção das rotinas preventivas atuais, revisão periódica dos limites de infraestrutura e prosseguimento no plano de evolução contínua das aplicações.`;
+    const uptimeLabel =
+      uptimePct >= 99.9
+        ? "estabilidade operacional de 99,9%+ (100% de disponibilidade técnica)"
+        : `disponibilidade operacional de ${uptimePct.toFixed(2)}%`;
+
+    executiveSummary = `Temos a satisfação de apresentar o relatório de sustentação referente ao período de ${formattedRange}. Durante este intervalo, os sistemas operaram em conformidade absoluta, registrando ${uptimeLabel} e ausência total de incidentes corretivos ou chamados críticos abertos.`;
+    stabilityDiagnostic = `A estabilidade operacional manteve-se no nível máximo de confiabilidade. A ausência de incidentes e o índice de 99,9%+ de estabilidade decorrem diretamente das rotinas de monitoramento contínuo, telemetria preventiva automatizada (${totalChecks} verificações registradas) e manutenção preventiva listadas neste relatório.`;
+    telemetryInsights =
+      totalChecks > 0
+        ? `Nenhuma falha de execução, exceção não tratada ou degradação de serviços foi interceptada pelos agentes de telemetria no período. Foram executadas ${totalChecks} verificações automáticas de saúde com ${preventive?.successfulHealthchecks ?? totalChecks} respostas saudáveis${preventive?.avgResponseTimeMs !== null && preventive?.avgResponseTimeMs !== undefined ? ` e latência média de ${preventive.avgResponseTimeMs} ms` : ""}.`
+        : `Nenhuma falha de execução, exceção não tratada ou degradação de serviços foi interceptada pelos agentes de telemetria no período.`;
+    actionPlan = `Recomendamos a manutenção das rotinas preventivas atuais, auditoria contínua de backups/dependências e prosseguimento no plano de evolução contínua das aplicações.`;
   } else {
     const mainOrigin = originBreakdown.length > 0 ? originBreakdown[0] : null;
     const topScreen = topScreens.length > 0 ? topScreens[0] : null;
@@ -91,8 +128,34 @@ export function generateExecutiveCopy(params: {
     actionPlan = `Para o próximo ciclo operacional, recomendamos: 1) Reforço nos testes de regressão no módulo "${topScreen ? topScreen.screenName : "Geral"}"; 2) Otimização dos fluxos na camada de ${mainOrigin?.label || "Backend/Serviços"}; e 3) Monitoramento preventivo contínuo dos tempos de resposta das integrações.`;
   }
 
+  const preventiveLines: string[] = [
+    `Disponibilidade apurada (Uptime): ${uptimePct.toFixed(2)}% (${preventive?.successfulHealthchecks ?? 0}/${totalChecks} verificações automáticas saudáveis${preventive?.avgResponseTimeMs !== null && preventive?.avgResponseTimeMs !== undefined ? `, latência média de ${preventive.avgResponseTimeMs} ms` : ""}).`,
+  ];
+  if (preventive && preventive.preventiveRoutinesCount > 0) {
+    preventiveLines.push(
+      `Rotinas automatizadas de manutenção registradas via API: ${preventive.preventiveRoutinesCount}.`
+    );
+  }
+  if (totalChecklist > 0) {
+    preventiveLines.push(
+      `Checklist contratual de sustentação preventiva: ${completedChecklist}/${totalChecklist} rotinas concluídas no período.`
+    );
+    preventive?.checklistItems.forEach((item) => {
+      const statusMark = item.isCompleted ? "[CONCLUÍDO]" : "[PENDENTE]";
+      const evidence = item.evidenceNote ? ` — Evidência: ${item.evidenceNote}` : "";
+      preventiveLines.push(`  • ${statusMark} [${item.category}] ${item.title}${evidence}`);
+    });
+  } else {
+    preventiveLines.push(
+      `Monitoramento ativo contínuo e rotinas de sustentação preventiva mantidas em operação.`
+    );
+  }
+
+  const preventiveSustainment = preventiveLines.join("\n");
+
   // Monta texto formatado integral para e-mail/WhatsApp/Markdown
   const kpiLines = [
+    `- Disponibilidade (Uptime): ${uptimePct.toFixed(2)}% (${totalChecks} verificações automáticas)`,
     `- Total de Chamados Processados: ${totalTickets}`,
     `- Chamados Solucionados: ${closedTickets} (${resolutionRate.toFixed(1)}%)`,
     `- Chamados em Andamento: ${openTickets + pendingTickets}`,
@@ -101,6 +164,9 @@ export function generateExecutiveCopy(params: {
     kpiLines.push(`- Cumprimento de SLA Contratual: ${slaComplianceRate.toFixed(1)}%`);
   }
   kpiLines.push(`- Ocorrências de Telemetria Interceptadas: ${totalOccurrences}`);
+  if (totalChecklist > 0) {
+    kpiLines.push(`- Checklist Preventivo Concluído: ${completedChecklist}/${totalChecklist}`);
+  }
 
   const fullFormattedText = [
     `# ${headline}`,
@@ -130,6 +196,9 @@ export function generateExecutiveCopy(params: {
     `### 4. Recomendações e Próximos Passos`,
     actionPlan,
     ``,
+    `### 5. Sustentação Preventiva, Disponibilidade e Segurança`,
+    preventiveSustainment,
+    ``,
     `---`,
     `*Relatório emitido pela Central de Suporte & Telemetria — LTI Sistemas*`,
   ]
@@ -143,6 +212,7 @@ export function generateExecutiveCopy(params: {
     stabilityDiagnostic,
     telemetryInsights,
     actionPlan,
+    preventiveSustainment,
     fullFormattedText,
   };
 }

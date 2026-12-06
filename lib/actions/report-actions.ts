@@ -2,9 +2,21 @@
 
 import { prisma } from "../db/prisma";
 import { requireSession } from "../auth/session";
-import { TicketStatus, TicketType, IncidentOrigin } from "@prisma/client";
+import {
+  TicketStatus,
+  TicketType,
+  IncidentOrigin,
+  IncidentEventType,
+  SustainmentCategory,
+} from "@prisma/client";
 import { ActionResult } from "./auth-actions";
 import { formatTicketCode } from "../utils/ticket-code";
+import {
+  calculateUptimeSummary,
+  isHealthFailureIncident,
+  UptimeCalculationItem,
+} from "../utils/uptime";
+import { getCurrentReferenceMonth } from "../utils/sustainment-template";
 
 export interface ClientReportFilter {
   clientId?: string;
@@ -37,6 +49,30 @@ export interface ReportTicketItem {
   slaMet: boolean;
 }
 
+export interface PreventiveChecklistReportItem {
+  id: string;
+  contractTitle: string;
+  referenceMonth: string;
+  category: SustainmentCategory;
+  title: string;
+  isCompleted: boolean;
+  completedAt: Date | null;
+  evidenceNote: string | null;
+}
+
+export interface PreventiveSustainmentSummary {
+  uptimePercentage: number;
+  totalHealthchecks: number;
+  successfulHealthchecks: number;
+  failedHealthchecks: number;
+  avgResponseTimeMs: number | null;
+  preventiveRoutinesCount: number;
+  hasTelemetry: boolean;
+  checklistCompletedCount: number;
+  checklistTotalCount: number;
+  checklistItems: PreventiveChecklistReportItem[];
+}
+
 export interface ClientReportData {
   client: {
     id: string;
@@ -62,6 +98,7 @@ export interface ClientReportData {
   };
   originBreakdown: OriginStat[];
   topScreens: ScreenStat[];
+  preventiveSustainment: PreventiveSustainmentSummary;
   executiveCopy: ExecutiveCopy;
   tickets: ReportTicketItem[];
 }
@@ -73,6 +110,44 @@ const ORIGIN_LABELS: Record<IncidentOrigin, string> = {
   EVENT: "Eventos / Webhooks",
   OUTROS: "Geral / Outros",
 };
+
+function parseYearMonthFromInput(dateStr: string, fallback: Date): { year: number; month: number } {
+  const match = /^(\d{4})-(\d{2})/.exec(dateStr.trim());
+  if (match) {
+    return { year: Number(match[1]), month: Number(match[2]) };
+  }
+  return { year: fallback.getFullYear(), month: fallback.getMonth() + 1 };
+}
+
+function getReferenceMonthsInRange(
+  startDateStr: string,
+  endDateStr: string,
+  startDate: Date,
+  endDate: Date
+): string[] {
+  const startYM = parseYearMonthFromInput(startDateStr, startDate);
+  const endYM = parseYearMonthFromInput(endDateStr, endDate);
+
+  const months: string[] = [];
+  let curYear = startYM.year;
+  let curMonth = startYM.month;
+  let guard = 0;
+
+  while (
+    (curYear < endYM.year || (curYear === endYM.year && curMonth <= endYM.month)) &&
+    guard < 36
+  ) {
+    months.push(`${curYear}-${String(curMonth).padStart(2, "0")}`);
+    curMonth++;
+    if (curMonth > 12) {
+      curMonth = 1;
+      curYear++;
+    }
+    guard++;
+  }
+
+  return months.length > 0 ? months : [getCurrentReferenceMonth(startDate)];
+}
 
 /**
  * Server Action para geração e agregação do relatório periódico do cliente.
@@ -89,7 +164,6 @@ export async function getClientReportAction(
     if (session.role === "CLIENTE") {
       targetClientId = session.userId;
     } else if (targetClientId === "ALL" || !targetClientId) {
-      // Se SUPORTE e ALL/vazio, seleciona o primeiro cliente ou consolida
       targetClientId = undefined;
     }
 
@@ -106,6 +180,13 @@ export async function getClientReportAction(
         error: "Datas inválidas fornecidas para o relatório.",
       };
     }
+
+    const referenceMonths = getReferenceMonthsInRange(
+      filter.startDate,
+      filter.endDate,
+      startDate,
+      endDate
+    );
 
     // Formata o label do período (ex: 01/09/2026 até 30/09/2026)
     const formattedRange = `${startDate.toLocaleDateString("pt-BR", {
@@ -133,41 +214,146 @@ export async function getClientReportAction(
       });
     }
 
-    // Query de chamados no período
-    const tickets = await prisma.ticket.findMany({
-      where: {
-        ...(targetClientId ? { userId: targetClientId } : {}),
-        createdAt: {
-          gte: startDate,
-          lte: endDate,
+    // Query de registros e checklist em paralelo
+    const [allTickets, rawChecklistItems] = await Promise.all([
+      prisma.ticket.findMany({
+        where: {
+          ...(targetClientId ? { userId: targetClientId } : {}),
+          createdAt: {
+            gte: startDate,
+            lte: endDate,
+          },
+          deletedAt: null,
         },
-        deletedAt: null,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            company: true,
-            email: true,
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              company: true,
+              email: true,
+            },
+          },
+          occurrences: {
+            select: {
+              id: true,
+              occurredAt: true,
+              isHealthy: true,
+              responseTimeMs: true,
+              payload: true,
+            },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.sustainmentChecklistItem.findMany({
+        where: {
+          ...(targetClientId ? { contract: { userId: targetClientId } } : {}),
+          referenceMonth: { in: referenceMonths },
+        },
+        include: {
+          contract: {
+            select: { title: true },
+          },
+        },
+        orderBy: [{ referenceMonth: "desc" }, { createdAt: "asc" }],
+      }),
+    ]);
 
-    // Cálculos de métricas
-    const totalTickets = tickets.length;
-    const closedTickets = tickets.filter((t) => t.status === "FECHADO").length;
-    const openTickets = tickets.filter((t) => t.status === "ABERTO").length;
-    const pendingTickets = tickets.filter((t) => t.status === "PENDENTE").length;
+    // Separa chamados corretivos de telemetria preventiva
+    const correctiveTickets = allTickets.filter(
+      (t) => ((t as any).eventType ?? IncidentEventType.INCIDENT) === IncidentEventType.INCIDENT
+    );
+    const healthcheckTickets = allTickets.filter(
+      (t) => (t as any).eventType === IncidentEventType.HEALTHCHECK
+    );
+    const preventiveRoutineTickets = allTickets.filter(
+      (t) => (t as any).eventType === IncidentEventType.PREVENTIVE_ROUTINE
+    );
+
+    // Monta itens para cálculo de uptime
+    const uptimeItems: UptimeCalculationItem[] = [];
+    for (const hc of healthcheckTickets) {
+      const occs = (hc as any).occurrences as Array<{
+        isHealthy?: boolean | null;
+        responseTimeMs?: number | null;
+        payload?: string | null;
+      }> | undefined;
+
+      if (occs && occs.length > 0) {
+        for (const occ of occs) {
+          uptimeItems.push({
+            isHealthy: occ.isHealthy,
+            responseTimeMs: occ.responseTimeMs,
+            payload: occ.payload,
+          });
+        }
+      } else {
+        const count = Math.max(hc.occurrenceCount || 1, 1);
+        for (let i = 0; i < count; i++) {
+          uptimeItems.push({ isHealthy: true });
+        }
+      }
+    }
+
+    for (const inc of correctiveTickets) {
+      if (isHealthFailureIncident(inc)) {
+        const occs = (inc as any).occurrences as Array<{
+          responseTimeMs?: number | null;
+          payload?: string | null;
+        }> | undefined;
+        if (occs && occs.length > 0) {
+          for (const occ of occs) {
+            uptimeItems.push({
+              isHealthy: false,
+              isHealthFailure: true,
+              responseTimeMs: occ.responseTimeMs,
+              payload: occ.payload,
+            });
+          }
+        } else {
+          uptimeItems.push({ isHealthy: false, isHealthFailure: true });
+        }
+      }
+    }
+
+    const uptimeSummary = calculateUptimeSummary(uptimeItems);
+    const preventiveRoutinesCount = preventiveRoutineTickets.reduce((sum, t) => {
+      const occs = (t as any).occurrences as Array<unknown> | undefined;
+      return sum + (occs && occs.length > 0 ? occs.length : t.occurrenceCount || 1);
+    }, 0);
+
+    const checklistItems: PreventiveChecklistReportItem[] = (rawChecklistItems || []).map((item) => ({
+      id: item.id,
+      contractTitle: item.contract?.title || "Contrato de Sustentação",
+      referenceMonth: item.referenceMonth,
+      category: item.category,
+      title: item.title,
+      isCompleted: item.isCompleted,
+      completedAt: item.completedAt,
+      evidenceNote: item.evidenceNote,
+    }));
+
+    const checklistCompletedCount = checklistItems.filter((i) => i.isCompleted).length;
+    const preventiveSustainment: PreventiveSustainmentSummary = {
+      ...uptimeSummary,
+      preventiveRoutinesCount,
+      checklistCompletedCount,
+      checklistTotalCount: checklistItems.length,
+      checklistItems,
+    };
+
+    // Cálculos de métricas corretivas
+    const totalTickets = correctiveTickets.length;
+    const closedTickets = correctiveTickets.filter((t) => t.status === "FECHADO").length;
+    const openTickets = correctiveTickets.filter((t) => t.status === "ABERTO").length;
+    const pendingTickets = correctiveTickets.filter((t) => t.status === "PENDENTE").length;
 
     const resolutionRate =
       totalTickets > 0 ? (closedTickets / totalTickets) * 100 : 100;
 
-    // SLA: Para tickets fechados, se updatedAt <= slaDueAt (ou se slaDueAt ainda no futuro)
     let slaMetCount = 0;
-    const reportTicketItems: ReportTicketItem[] = tickets.map((t) => {
+    const reportTicketItems: ReportTicketItem[] = correctiveTickets.map((t) => {
       const isClosed = t.status === "FECHADO";
       const resolvedAt = isClosed ? t.updatedAt : null;
       const slaMet = isClosed
@@ -196,7 +382,7 @@ export async function getClientReportAction(
     const slaComplianceRate =
       totalTickets > 0 ? (slaMetCount / totalTickets) * 100 : 100;
 
-    const totalOccurrences = tickets.reduce(
+    const totalOccurrences = correctiveTickets.reduce(
       (sum, t) => sum + (t.occurrenceCount || 1),
       0
     );
@@ -207,7 +393,7 @@ export async function getClientReportAction(
     const originMap = new Map<IncidentOrigin, number>();
     Object.values(IncidentOrigin).forEach((orig) => originMap.set(orig, 0));
 
-    tickets.forEach((t) => {
+    correctiveTickets.forEach((t) => {
       const count = originMap.get(t.origin) || 0;
       originMap.set(t.origin, count + 1);
     });
@@ -224,7 +410,7 @@ export async function getClientReportAction(
 
     // Agrupamento por Top Telas / Módulos
     const screenMap = new Map<string, number>();
-    tickets.forEach((t) => {
+    correctiveTickets.forEach((t) => {
       const screen = t.screenName || "Geral";
       screenMap.set(screen, (screenMap.get(screen) || 0) + 1);
     });
@@ -241,16 +427,16 @@ export async function getClientReportAction(
     // Nome da Empresa e Contato para Copywriting
     const companyName =
       targetClientUser?.company ||
-      (tickets.length > 0 && tickets[0].user?.company
-        ? tickets[0].user.company
+      (correctiveTickets.length > 0 && correctiveTickets[0].user?.company
+        ? correctiveTickets[0].user.company
         : targetClientId
         ? "Cliente Corporativo"
         : "Todos os Clientes");
 
     const contactName =
       targetClientUser?.name ||
-      (tickets.length > 0 && tickets[0].user?.name
-        ? tickets[0].user.name
+      (correctiveTickets.length > 0 && correctiveTickets[0].user?.name
+        ? correctiveTickets[0].user.name
         : "Gestão de TI");
 
     const executiveCopy = generateExecutiveCopy({
@@ -266,6 +452,7 @@ export async function getClientReportAction(
       totalOccurrences,
       originBreakdown,
       topScreens,
+      preventive: preventiveSustainment,
     });
 
     const reportData: ClientReportData = {
@@ -295,6 +482,7 @@ export async function getClientReportAction(
       },
       originBreakdown,
       topScreens,
+      preventiveSustainment,
       executiveCopy,
       tickets: reportTicketItems,
     };
@@ -308,6 +496,86 @@ export async function getClientReportAction(
     return {
       success: false,
       error: error.message || "Falha ao gerar relatório de suporte.",
+    };
+  }
+}
+
+export interface ClientPortalSustainmentSummary {
+  referenceMonth: string;
+  uptimePercentage: number;
+  totalHealthchecks: number;
+  successfulHealthchecks: number;
+  avgResponseTimeMs: number | null;
+  hasTelemetry: boolean;
+  lastCheckedAt: Date | null;
+  openCorrectiveIncidents: number;
+  checklistCompletedCount: number;
+  checklistTotalCount: number;
+  completedRoutines: PreventiveChecklistReportItem[];
+}
+
+/**
+ * Resumo operacional do mês vigente para o Portal do Cliente (/suporte/cliente).
+ */
+export async function getClientSustainmentPortalSummaryAction(
+  clientId?: string
+): Promise<ActionResult<ClientPortalSustainmentSummary>> {
+  try {
+    const session = await requireSession();
+    const targetClientId =
+      session.role === "CLIENTE" ? session.userId : clientId || session.userId;
+
+    const now = new Date();
+    const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const startStr = `${firstDay.getFullYear()}-${String(firstDay.getMonth() + 1).padStart(2, "0")}-01`;
+    const endStr = `${lastDay.getFullYear()}-${String(lastDay.getMonth() + 1).padStart(2, "0")}-${String(lastDay.getDate()).padStart(2, "0")}`;
+
+    const reportRes = await getClientReportAction({
+      clientId: targetClientId,
+      startDate: startStr,
+      endDate: endStr,
+    });
+
+    if (!reportRes.success || !reportRes.data) {
+      return {
+        success: false,
+        error: reportRes.error || "Falha ao carregar resumo de monitoramento.",
+      };
+    }
+
+    const { preventiveSustainment, metrics } = reportRes.data;
+    const latestCheck = await prisma.ticket.findFirst({
+      where: {
+        userId: targetClientId,
+        eventType: { in: [IncidentEventType.HEALTHCHECK, IncidentEventType.PREVENTIVE_ROUTINE] },
+        deletedAt: null,
+      },
+      orderBy: { lastOccurrenceAt: "desc" },
+      select: { lastOccurrenceAt: true },
+    });
+
+    return {
+      success: true,
+      data: {
+        referenceMonth: getCurrentReferenceMonth(now),
+        uptimePercentage: preventiveSustainment.uptimePercentage,
+        totalHealthchecks: preventiveSustainment.totalHealthchecks,
+        successfulHealthchecks: preventiveSustainment.successfulHealthchecks,
+        avgResponseTimeMs: preventiveSustainment.avgResponseTimeMs,
+        hasTelemetry: preventiveSustainment.hasTelemetry,
+        lastCheckedAt: latestCheck?.lastOccurrenceAt ?? null,
+        openCorrectiveIncidents: metrics.openTickets + metrics.pendingTickets,
+        checklistCompletedCount: preventiveSustainment.checklistCompletedCount,
+        checklistTotalCount: preventiveSustainment.checklistTotalCount,
+        completedRoutines: preventiveSustainment.checklistItems.filter((i) => i.isCompleted),
+      },
+    };
+  } catch (error: any) {
+    console.error("getClientSustainmentPortalSummaryAction error:", error);
+    return {
+      success: false,
+      error: error.message || "Falha ao carregar status de monitoramento.",
     };
   }
 }

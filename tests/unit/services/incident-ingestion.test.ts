@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ingestIncidentService } from "@/lib/services/incident-ingestion";
 import { prisma } from "@/lib/db/prisma";
-import { TicketStatus, IncidentOrigin } from "@prisma/client";
+import { TicketStatus, IncidentOrigin, IncidentEventType } from "@prisma/client";
 
 describe("lib/services/incident-ingestion", () => {
   beforeEach(() => {
@@ -133,5 +133,113 @@ describe("lib/services/incident-ingestion", () => {
         }),
       })
     );
+  });
+
+  it("should ingest HEALTHCHECK event as FECHADO without requiring screenName/description", async () => {
+    vi.spyOn(prisma.ticket, "findFirst").mockResolvedValue(null);
+
+    const now = new Date("2026-12-05T12:00:00Z");
+    const createSpy = vi.spyOn(prisma.ticket, "create").mockResolvedValue({
+      id: "tkt_health_1",
+      ticketNumber: 200,
+      status: TicketStatus.FECHADO,
+      eventType: IncidentEventType.HEALTHCHECK,
+      slaDueAt: now,
+      occurrenceCount: 1,
+      createdAt: now,
+      occurrences: [{ id: "occ_health_1" }],
+    } as any);
+
+    const result = await ingestIncidentService({
+      userId: "usr_aposchesf",
+      eventType: "HEALTHCHECK",
+      title: "Monitoramento Preventivo: API, Banco de Dados e Storage Operacionais",
+      severity: "LOW",
+      environment: "production",
+      fingerprint: "aposchesf-health-2026-12-05",
+      occurredAt: now,
+      metadata: {
+        responseTimeMs: 38,
+        database: "ok",
+        storage: "ok",
+        diskUsagePercent: 41.2,
+        lastBackupAt: "2026-12-05T03:00:00Z",
+      },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.isNew).toBe(true);
+    expect(result.status).toBe(TicketStatus.FECHADO);
+    expect(result.resolved).toBe(true);
+    expect(result.eventType).toBe(IncidentEventType.HEALTHCHECK);
+
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          eventType: IncidentEventType.HEALTHCHECK,
+          status: TicketStatus.FECHADO,
+          origin: IncidentOrigin.INFRA,
+          fingerprint: "aposchesf-health-2026-12-05",
+          screenName: "Monitoramento Preventivo",
+          occurrences: expect.objectContaining({
+            create: expect.objectContaining({
+              isHealthy: true,
+              responseTimeMs: 38,
+            }),
+          }),
+        }),
+      })
+    );
+  });
+
+  it("should group recurring HEALTHCHECK pings onto existing FECHADO daily record", async () => {
+    const existingDate = new Date("2026-12-05T06:00:00Z");
+    vi.spyOn(prisma.ticket, "findFirst").mockResolvedValue({
+      id: "tkt_health_day",
+      ticketNumber: 200,
+      status: TicketStatus.FECHADO,
+      eventType: IncidentEventType.HEALTHCHECK,
+      slaDueAt: existingDate,
+      occurrenceCount: 2,
+      createdAt: existingDate,
+    } as any);
+
+    const occSpy = vi.spyOn(prisma.ticketOccurrence, "create").mockResolvedValue({
+      id: "occ_health_3",
+    } as any);
+    vi.spyOn(prisma.ticket, "update").mockResolvedValue({
+      occurrenceCount: 3,
+    } as any);
+
+    const result = await ingestIncidentService({
+      userId: "usr_aposchesf",
+      eventType: "HEALTHCHECK",
+      title: "Monitoramento Preventivo",
+      fingerprint: "aposchesf-health-2026-12-05",
+      metadata: { responseTimeMs: 45, databaseStatus: "ok", storageWritable: true },
+    });
+
+    expect(result.isNew).toBe(false);
+    expect(result.occurrenceCount).toBe(3);
+    expect(result.resolved).toBe(true);
+    expect(occSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          ticketId: "tkt_health_day",
+          isHealthy: true,
+          responseTimeMs: 45,
+        }),
+      })
+    );
+  });
+
+  it("should reject invalid eventType", async () => {
+    await expect(
+      ingestIncidentService({
+        userId: "usr_1",
+        eventType: "UNKNOWN_TYPE",
+        title: "Test",
+      })
+    ).rejects.toThrow("eventType inválido");
   });
 });

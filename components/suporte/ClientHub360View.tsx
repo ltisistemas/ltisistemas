@@ -35,6 +35,7 @@ import {
   Sparkles,
   FileCheck,
   Eye,
+  ShieldCheck,
 } from "lucide-react";
 import { SessionPayload } from "@/lib/auth/session";
 import {
@@ -71,10 +72,12 @@ import { TicketSuccessModal } from "./TicketSuccessModal";
 import { NfseStatusBadge } from "./NfseStatusBadge";
 import { NfseEmissionModal } from "./NfseEmissionModal";
 import { NfseDetailsModal } from "./NfseDetailsModal";
+import { SustainmentChecklistPanel } from "./SustainmentChecklistPanel";
 
 export type ClientTabType =
   | "visao-geral"
   | "contratos"
+  | "sustentacao"
   | "financeiro"
   | "chamados"
   | "propostas"
@@ -609,6 +612,18 @@ export function ClientHub360View({
               }`}>
                 {proposals.length}
               </span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab("sustentacao")}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 whitespace-nowrap ${
+                activeTab === "sustentacao"
+                  ? "bg-[#111827] text-white shadow-sm"
+                  : "text-gray-600 hover:text-gray-900 hover:bg-gray-100"
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Sustentação Preventiva</span>
             </button>
 
             <button
@@ -1536,6 +1551,20 @@ export function ClientHub360View({
                 )}
 
               </div>
+            )}
+
+            {/* TAB: SUSTENTAÇÃO PREVENTIVA */}
+            {activeTab === "sustentacao" && (
+              <SustainmentChecklistPanel
+                clientId={currentClientId}
+                contracts={contracts.map((c) => ({
+                  id: c.id,
+                  title: c.title,
+                  status: c.status,
+                }))}
+                isSupport={isSupport}
+                onNotify={setNotification}
+              />
             )}
 
             {/* TAB 6: API & INTEGRAÇÕES */}

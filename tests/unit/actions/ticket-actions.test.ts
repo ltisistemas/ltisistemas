@@ -9,7 +9,7 @@ import {
   deleteTicketAction,
 } from "@/lib/actions/ticket-actions";
 import { prisma } from "@/lib/db/prisma";
-import { IncidentOrigin, Role, TicketStatus, TicketType } from "@prisma/client";
+import { IncidentOrigin, IncidentEventType, Role, TicketStatus, TicketType } from "@prisma/client";
 import * as sessionModule from "@/lib/auth/session";
 
 describe("lib/actions/ticket-actions", () => {
@@ -356,7 +356,7 @@ describe("lib/actions/ticket-actions", () => {
 
       expect(findManySpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { deletedAt: null, status: TicketStatus.PENDENTE },
+          where: { deletedAt: null, eventType: IncidentEventType.INCIDENT, status: TicketStatus.PENDENTE },
         })
       );
     });
@@ -376,6 +376,27 @@ describe("lib/actions/ticket-actions", () => {
       const res = await getTicketsAction("ALL", "cli_specific");
       expect(res.success).toBe(true);
 
+      expect(findManySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { deletedAt: null, eventType: IncidentEventType.INCIDENT, userId: "cli_specific" },
+        })
+      );
+    });
+
+    it("should allow including preventive telemetry records when includePreventive is true", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue({
+        userId: "sup_1",
+        name: "Suporte",
+        email: "suporte@ltisistemas.com",
+        company: "LTI Sistemas",
+        role: Role.SUPORTE,
+      });
+
+      const findManySpy = vi.spyOn(prisma.ticket, "findMany").mockResolvedValue([]);
+      vi.spyOn(prisma.ticket, "count").mockResolvedValue(0);
+
+      const res = await getTicketsAction("ALL", "cli_specific", true);
+      expect(res.success).toBe(true);
       expect(findManySpy).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { deletedAt: null, userId: "cli_specific" },

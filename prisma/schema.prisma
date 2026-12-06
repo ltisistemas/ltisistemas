@@ -39,6 +39,20 @@ enum IncidentOrigin {
   OUTROS
 }
 
+enum IncidentEventType {
+  INCIDENT
+  HEALTHCHECK
+  PREVENTIVE_ROUTINE
+}
+
+enum SustainmentCategory {
+  UPTIME
+  SECURITY
+  BACKUP
+  DATABASE
+  INFRASTRUCTURE
+}
+
 enum ContractStatus {
   ATIVO
   SUSPENSO
@@ -117,8 +131,9 @@ model Ticket {
   title           String
   description     String         @db.Text
   screenName      String         @default("Geral")
-  type            TicketType     @default(BUG)
-  status          TicketStatus   @default(ABERTO)
+  type            TicketType        @default(BUG)
+  eventType       IncidentEventType @default(INCIDENT)
+  status          TicketStatus      @default(ABERTO)
   origin          IncidentOrigin @default(OUTROS)
   fingerprint     String?
   occurrenceCount Int            @default(1)
@@ -137,6 +152,7 @@ model Ticket {
   updatedAt DateTime @updatedAt
 
   @@index([fingerprint, userId, status])
+  @@index([userId, eventType, createdAt])
   @@map("tickets")
 }
 
@@ -149,9 +165,11 @@ model TicketOccurrence {
   sourceUrl  String?
   targetUrl  String?
   stackTrace String?        @db.Text
-  payload    String?        @db.Text
-  headers    String?        @db.Text
-  createdAt  DateTime       @default(now())
+  payload        String?        @db.Text
+  headers        String?        @db.Text
+  isHealthy      Boolean?
+  responseTimeMs Int?
+  createdAt      DateTime       @default(now())
 
   @@index([ticketId])
   @@index([occurredAt])
@@ -185,10 +203,28 @@ model ClientContract {
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
 
-  receivables ClientReceivable[]
+  receivables               ClientReceivable[]
+  sustainmentChecklistItems SustainmentChecklistItem[]
 
   @@index([userId, status])
   @@map("client_contracts")
+}
+
+model SustainmentChecklistItem {
+  id             String              @id @default(cuid())
+  contractId     String
+  contract       ClientContract      @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  referenceMonth String
+  category       SustainmentCategory
+  title          String
+  isCompleted    Boolean             @default(false)
+  completedAt    DateTime?
+  evidenceNote   String?             @db.Text
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  @@index([contractId, referenceMonth])
+  @@map("sustainment_checklist_items")
 }
 
 model ClientReceivable {

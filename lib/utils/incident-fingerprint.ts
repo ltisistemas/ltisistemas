@@ -112,3 +112,22 @@ export function generateIncidentFingerprint(params: {
   const rawKey = `${params.userId}:${normalizedOrigin}:${normalizedScreen}:${normalizedError}`;
   return crypto.createHash("sha256").update(rawKey).digest("hex");
 }
+
+/**
+ * Resolves the fingerprint using an explicit client-supplied identifier when provided,
+ * falling back to the deterministic SHA-256 hash.
+ */
+export function resolveIncidentFingerprint(params: {
+  explicitFingerprint?: string | null;
+  userId: string;
+  origin: string;
+  screenName: string;
+  title: string;
+  errorLog?: string | null;
+}): string {
+  const explicit = params.explicitFingerprint?.trim();
+  if (explicit) {
+    return explicit.slice(0, 128);
+  }
+  return generateIncidentFingerprint(params);
+}

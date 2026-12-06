@@ -4,7 +4,7 @@ import { ClientHub360View } from "@/components/suporte/ClientHub360View";
 import * as commercialActions from "@/lib/actions/commercial-actions";
 import * as ticketActions from "@/lib/actions/ticket-actions";
 import * as authActions from "@/lib/actions/auth-actions";
-import { Role, ContractStatus, ReceivableStatus, ProposalStatus, TicketStatus, TicketType, IncidentOrigin } from "@prisma/client";
+import { Role, ContractStatus, ReceivableStatus, ProposalStatus, TicketStatus, TicketType, IncidentOrigin, SustainmentCategory } from "@prisma/client";
 import { SessionPayload } from "@/lib/auth/session";
 
 describe("components/suporte/ClientHub360View", () => {
@@ -151,6 +151,24 @@ describe("components/suporte/ClientHub360View", () => {
         },
       ],
     });
+    vi.spyOn(commercialActions, "getSustainmentChecklistAction").mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: "chk_1",
+          contractId: "ctr_1",
+          contractTitle: "Suporte Enterprise & Sustentação TI",
+          referenceMonth: "2026-12",
+          category: SustainmentCategory.UPTIME,
+          title: "Monitoramento contínuo de disponibilidade",
+          isCompleted: false,
+          completedAt: null,
+          evidenceNote: "Latency avg 42ms",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+    });
   });
 
   it("should render Hero banner with client name, status and metadata", async () => {
@@ -233,5 +251,105 @@ describe("components/suporte/ClientHub360View", () => {
     // In client mode, there's no back button or + Contrato button
     expect(screen.queryByTitle(/Voltar para a Lista/i)).toBeNull();
     expect(screen.queryByText(/\+ Contrato/i)).toBeNull();
+
+    // Client can view Sustentação Preventiva in read-only mode
+    fireEvent.click(screen.getByRole("button", { name: /Sustentação Preventiva/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Monitoramento contínuo de disponibilidade/i)).toBeInTheDocument();
+      expect(screen.getByText(/Latency avg 42ms/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Aplicar Template Mensal/i)).toBeNull();
+  });
+
+  it("should manage Sustentação Preventiva checklist in support mode", async () => {
+    const applySpy = vi
+      .spyOn(commercialActions, "applySustainmentTemplateAction")
+      .mockResolvedValue({
+        success: true,
+        data: { createdCount: 6, skippedCount: 0, items: [] },
+      });
+    const toggleSpy = vi
+      .spyOn(commercialActions, "toggleSustainmentChecklistItemAction")
+      .mockResolvedValue({
+        success: true,
+        data: {
+          id: "chk_1",
+          contractId: "ctr_1",
+          referenceMonth: "2026-12",
+          category: SustainmentCategory.UPTIME,
+          title: "Monitoramento contínuo de disponibilidade",
+          isCompleted: true,
+          completedAt: new Date(),
+          evidenceNote: "99.99% uptime",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+    const saveEvSpy = vi
+      .spyOn(commercialActions, "updateSustainmentChecklistEvidenceAction")
+      .mockResolvedValue({
+        success: true,
+        data: { id: "chk_1", evidenceNote: "Evidência atualizada" },
+      });
+    const createCustomSpy = vi
+      .spyOn(commercialActions, "createSustainmentChecklistItemAction")
+      .mockResolvedValue({
+        success: true,
+        data: { id: "chk_custom_1" },
+      });
+    const deleteSpy = vi
+      .spyOn(commercialActions, "deleteSustainmentChecklistItemAction")
+      .mockResolvedValue({
+        success: true,
+        data: { deleted: true },
+      });
+
+    render(<ClientHub360View user={supportUser} initialClientId="u1" />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Panji Dwi").length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Sustentação Preventiva/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Aplicar Template Mensal \(Laravel\/Angular\)/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Aplicar Template Mensal \(Laravel\/Angular\)/i }));
+    await waitFor(() => {
+      expect(applySpy).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Marcar rotina Monitoramento contínuo/i }));
+    await waitFor(() => {
+      expect(toggleSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "chk_1", isCompleted: true })
+      );
+    });
+
+    const evInput = screen.getByDisplayValue("Latency avg 42ms");
+    fireEvent.change(evInput, { target: { value: "Evidência atualizada" } });
+    fireEvent.click(screen.getByRole("button", { name: /Salvar Evidência/i }));
+    await waitFor(() => {
+      expect(saveEvSpy).toHaveBeenCalledWith({
+        id: "chk_1",
+        evidenceNote: "Evidência atualizada",
+      });
+    });
+
+    const customInput = screen.getByPlaceholderText(/Adicionar rotina preventiva customizada/i);
+    fireEvent.change(customInput, { target: { value: "Limpeza de cache Laravel" } });
+    fireEvent.click(screen.getByRole("button", { name: /Adicionar Rotina/i }));
+    await waitFor(() => {
+      expect(createCustomSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Limpeza de cache Laravel" })
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Excluir rotina Monitoramento contínuo/i }));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith("chk_1");
+    });
   });
 });

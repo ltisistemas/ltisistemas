@@ -2,7 +2,7 @@
 
 import { prisma } from "../db/prisma";
 import { requireSession } from "../auth/session";
-import { TicketStatus, TicketType, IncidentOrigin } from "@prisma/client";
+import { TicketStatus, TicketType, IncidentOrigin, IncidentEventType } from "@prisma/client";
 import { ActionResult } from "./auth-actions";
 import { formatTicketCode } from "../utils/ticket-code";
 
@@ -32,6 +32,7 @@ export interface TicketSummary {
   description: string;
   screenName: string;
   type: TicketType;
+  eventType?: IncidentEventType;
   status: TicketStatus;
   origin: IncidentOrigin;
   occurrenceCount: number;
@@ -182,7 +183,8 @@ export async function createTicketAction(data: {
  */
 export async function getTicketsAction(
   filterStatus?: TicketStatus | "ALL",
-  filterClientId?: string
+  filterClientId?: string,
+  includePreventive: boolean = false
 ): Promise<ActionResult<{ tickets: TicketSummary[]; stats: TicketStats }>> {
   try {
     const session = await requireSession();
@@ -197,8 +199,11 @@ export async function getTicketsAction(
         : {}
       : { userId: session.userId };
 
+    const eventTypeCondition = includePreventive ? {} : { eventType: IncidentEventType.INCIDENT };
+
     const baseFilter = {
       deletedAt: null,
+      ...eventTypeCondition,
       ...clientCondition,
     };
     const queryFilter = { ...baseFilter, ...statusCondition };
@@ -238,6 +243,7 @@ export async function getTicketsAction(
       description: t.description,
       screenName: t.screenName,
       type: t.type || TicketType.BUG,
+      eventType: t.eventType || IncidentEventType.INCIDENT,
       status: t.status,
       origin: t.origin,
       occurrenceCount: t.occurrenceCount,

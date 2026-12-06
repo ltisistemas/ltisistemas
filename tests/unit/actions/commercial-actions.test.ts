@@ -13,9 +13,16 @@ import {
   createProposalAction,
   updateProposalStatusAction,
   deleteProposalAction,
+  getSustainmentChecklistAction,
+  applySustainmentTemplateAction,
+  createSustainmentChecklistItemAction,
+  toggleSustainmentChecklistItemAction,
+  updateSustainmentChecklistEvidenceAction,
+  deleteSustainmentChecklistItemAction,
 } from "@/lib/actions/commercial-actions";
+import { getCurrentReferenceMonth } from "@/lib/utils/sustainment-template";
 import { prisma } from "@/lib/db/prisma";
-import { Role, ContractStatus, ReceivableStatus, ProposalStatus } from "@prisma/client";
+import { Role, ContractStatus, ReceivableStatus, ProposalStatus, SustainmentCategory } from "@prisma/client";
 import * as sessionModule from "@/lib/auth/session";
 
 describe("lib/actions/commercial-actions", () => {
@@ -459,6 +466,172 @@ describe("lib/actions/commercial-actions", () => {
           }),
         })
       );
+    });
+  });
+
+  describe("Sustainment Checklist Management", () => {
+    it("should reject CLIENTE from mutating sustainment checklist items", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue(clientSession);
+
+      const res1 = await applySustainmentTemplateAction({
+        contractId: "ctr_1",
+        referenceMonth: "2026-12",
+      });
+      expect(res1.success).toBe(false);
+      expect(res1.error).toContain("Acesso negado");
+
+      const res2 = await toggleSustainmentChecklistItemAction({
+        id: "chk_1",
+        isCompleted: true,
+      });
+      expect(res2.success).toBe(false);
+
+      const res3 = await createSustainmentChecklistItemAction({
+        contractId: "ctr_1",
+        referenceMonth: "2026-12",
+        category: SustainmentCategory.UPTIME,
+        title: "Nova rotina",
+      });
+      expect(res3.success).toBe(false);
+
+      const res4 = await updateSustainmentChecklistEvidenceAction({
+        id: "chk_1",
+        evidenceNote: "Nota",
+      });
+      expect(res4.success).toBe(false);
+
+      const res5 = await deleteSustainmentChecklistItemAction("chk_1");
+      expect(res5.success).toBe(false);
+    });
+
+    it("should allow CLIENTE to read only own checklist and block other clients", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue(clientSession);
+
+      const denied = await getSustainmentChecklistAction({
+        clientId: "other_client",
+        referenceMonth: "2026-12",
+      });
+      expect(denied.success).toBe(false);
+
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany").mockResolvedValue([
+        {
+          id: "chk_1",
+          contractId: "ctr_1",
+          contract: { title: "Sustentação" },
+          referenceMonth: "2026-12",
+          category: SustainmentCategory.UPTIME,
+          title: "Uptime",
+          isCompleted: true,
+          completedAt: new Date("2026-12-05T10:00:00Z"),
+          evidenceNote: "99.98%",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as any,
+      ]);
+
+      const own = await getSustainmentChecklistAction({
+        clientId: "cli_aposchesf",
+        referenceMonth: "2026-12",
+      });
+      expect(own.success).toBe(true);
+      expect(own.data?.length).toBe(1);
+      expect(own.data?.[0].evidenceNote).toBe("99.98%");
+    });
+
+    it("should apply monthly Laravel/Angular template idempotently", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue(supportSession);
+
+      vi.spyOn(prisma.clientContract, "findUnique").mockResolvedValue({
+        id: "ctr_1",
+        title: "Contrato APOSCHESF",
+      } as any);
+
+      vi.spyOn(prisma.sustainmentChecklistItem, "findMany")
+        .mockResolvedValueOnce([
+          {
+            title: "Monitoramento contínuo de disponibilidade (API Laravel 8 & Frontend Angular 13)",
+          } as any,
+        ])
+        .mockResolvedValueOnce(
+          Array.from({ length: 6 }, (_, idx) => ({
+            id: `chk_${idx}`,
+            contractId: "ctr_1",
+            referenceMonth: "2026-12",
+            category: SustainmentCategory.UPTIME,
+            title: `Rotina ${idx}`,
+            isCompleted: false,
+            completedAt: null,
+            evidenceNote: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })) as any
+        );
+
+      const createSpy = vi
+        .spyOn(prisma.sustainmentChecklistItem, "create")
+        .mockResolvedValue({ id: "chk_new" } as any);
+
+      const res = await applySustainmentTemplateAction({
+        contractId: "ctr_1",
+        referenceMonth: "2026-12",
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.data?.createdCount).toBe(5);
+      expect(res.data?.skippedCount).toBe(1);
+      expect(createSpy).toHaveBeenCalledTimes(5);
+    });
+
+    it("should validate referenceMonth and create/toggle/update/delete checklist items", async () => {
+      vi.spyOn(sessionModule, "requireSession").mockResolvedValue(supportSession);
+
+      const invalidRes = await applySustainmentTemplateAction({
+        contractId: "ctr_1",
+        referenceMonth: "12-2026",
+      });
+      expect(invalidRes.success).toBe(false);
+
+      vi.spyOn(prisma.sustainmentChecklistItem, "create").mockResolvedValue({ id: "chk_custom" } as any);
+      const createRes = await createSustainmentChecklistItemAction({
+        contractId: "ctr_1",
+        referenceMonth: "2026-12",
+        category: SustainmentCategory.SECURITY,
+        title: "Revisão de firewall cPanel",
+      });
+      expect(createRes.success).toBe(true);
+
+      const updateSpy = vi.spyOn(prisma.sustainmentChecklistItem, "update").mockResolvedValue({
+        id: "chk_custom",
+        contractId: "ctr_1",
+        referenceMonth: "2026-12",
+        category: SustainmentCategory.SECURITY,
+        title: "Revisão de firewall cPanel",
+        isCompleted: true,
+        completedAt: new Date(),
+        evidenceNote: "0 vulnerabilidades",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as any);
+
+      const toggleRes = await toggleSustainmentChecklistItemAction({
+        id: "chk_custom",
+        isCompleted: true,
+        evidenceNote: "0 vulnerabilidades",
+      });
+      expect(toggleRes.success).toBe(true);
+      expect(toggleRes.data?.isCompleted).toBe(true);
+      expect(updateSpy).toHaveBeenCalled();
+
+      const evRes = await updateSustainmentChecklistEvidenceAction({
+        id: "chk_custom",
+        evidenceNote: "Atualizado após composer audit",
+      });
+      expect(evRes.success).toBe(true);
+
+      vi.spyOn(prisma.sustainmentChecklistItem, "delete").mockResolvedValue({ id: "chk_custom" } as any);
+      const delRes = await deleteSustainmentChecklistItemAction("chk_custom");
+      expect(delRes.success).toBe(true);
+      expect(getCurrentReferenceMonth(new Date("2026-12-05T12:00:00Z"))).toBe("2026-12");
     });
   });
 });
