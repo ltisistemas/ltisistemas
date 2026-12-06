@@ -82,10 +82,15 @@ Registra um novo chamado ou adiciona uma ocorrência com telemetria a um chamado
 | Campo | Tipo | Obrigatório | Descrição |
 | :--- | :--- | :---: | :--- |
 | `title` | `string` | **Sim** | Título resumido do incidente (ex: `Falha 500 no checkout`) |
-| `screenName` | `string` | **Sim** | Nome da tela, módulo ou microsserviço (ex: `Tela de Checkout`, `OrderService`) |
-| `description` | `string` | **Sim** | Descrição do problema ou mensagem de erro |
-| `origin` | `string` | Não | Origem do erro: `FRONT`, `BACK`, `INFRA`, `EVENT` ou `OUTROS` (padrão: `OUTROS`) |
+| `eventType` | `string` | Não | Tipo do evento: `INCIDENT` (padrão), `HEALTHCHECK` ou `PREVENTIVE_ROUTINE` |
+| `screenName` | `string` | **Sim** *(para `INCIDENT`)* | Nome da tela, módulo ou microsserviço (padrão `"Monitoramento Preventivo"` para eventos preventivos) |
+| `description` | `string` | **Sim** *(para `INCIDENT`)* | Descrição do problema ou mensagem de erro (gerada automaticamente a partir de `title` + `metadata` em eventos preventivos) |
+| `origin` | `string` | Não | Origem do erro: `FRONT`, `BACK`, `INFRA`, `EVENT` ou `OUTROS` (padrão: `OUTROS` ou `INFRA` para `HEALTHCHECK`) |
+| `fingerprint` | `string` | Não | Identificador opcional para agrupamento customizado (ex: `aposchesf-health-2026-12-05`) |
+| `severity` | `string` | Não | Severidade reportada (ex: `LOW`, `CRITICAL`) |
+| `environment` | `string` | Não | Ambiente de execução (ex: `production`, `staging`) |
 | `errorLog` | `string` | Não | Stack-trace completo ou log de erro técnico |
+| `metadata` | `object` | Não | Métricas estruturadas de saúde (`responseTimeMs`, `databaseStatus`, `storageWritable`, `diskUsagePercent`, `lastBackupAt`) |
 | `payload` | `object \| string` | Não | JSON com dados de contexto da requisição (senhas e tokens são mascarados automaticamente) |
 | `sourceUrl` | `string` | Não | URL da página ou endpoint de origem (ex: `https://app.empresa.com/carrinho`) |
 | `targetUrl` | `string` | Não | URL externa ou de destino que falhou (ex: `https://api.gateway.com/charges`) |
@@ -1010,3 +1015,93 @@ export class AppComponent implements OnInit {
 2. **Sanitização de Senhas:** A API da LTI Sistemas mascara automaticamente campos como `password`, `token`, `secret` e `creditCard`, mas como boa prática, evite enviar dados pessoais sensíveis (LGPD) nos payloads de telemetria.
 3. **Origem Correta:** Informe a origem correta (`FRONT`, `BACK`, `INFRA`, `EVENT`) para que a equipe de suporte e os filtros do painel categorizem e priorizem o atendimento com agilidade.
 4. **Agrupamento Automático:** Não se preocupe em criar lógicas complexas de repetição no seu sistema: envie o evento sempre que o erro acontecer. A API se encarrega de agrupar as ocorrências no mesmo chamado e atualizar os contadores em tempo real.
+
+---
+
+## 6. Telemetria Preventiva & Healthcheck (Laravel 8 + cPanel)
+
+Para comprovar disponibilidade mensal (`uptimePercentage`) e alimentar os relatórios executivos sem gerar chamados corretivos de SLA, envie eventos `HEALTHCHECK` ou `PREVENTIVE_ROUTINE` periodicamente via Cron Job.
+
+### 6.1. Variáveis no `.env` do Laravel
+```env
+LTI_SUPPORT_URL=https://ltisistemas.vercel.app/api/v1/incidents
+LTI_SUPPORT_API_KEY=lti_live_sua_chave_gerada_aqui
+LTI_ENVIRONMENT=production
+```
+
+### 6.2. Comando Artisan (`app/Console/Commands/SendHealthTelemetry.php`)
+```php
+<?php
+
+namespace App\Console\Commands;
+
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+
+class SendHealthTelemetry extends Command
+{
+    protected $signature = 'lti:telemetry';
+    protected $description = 'Envia telemetria preventiva e status de saúde para o painel LTI Sistemas';
+
+    public function handle()
+    {
+        $start = microtime(true);
+        $dbStatus = 'ok';
+        $storageStatus = 'ok';
+
+        try {
+            DB::connection()->getPdo();
+        } catch (\Exception $e) {
+            $dbStatus = 'error: ' . $e->getMessage();
+        }
+
+        try {
+            Storage::disk('local')->put('healthcheck.tmp', now()->toIso8601String());
+            Storage::disk('local')->delete('healthcheck.tmp');
+        } catch (\Exception $e) {
+            $storageStatus = 'error: ' . $e->getMessage();
+        }
+
+        $latencyMs = (int) round((microtime(true) - $start) * 1000);
+        $isHealthy = ($dbStatus === 'ok' && $storageStatus === 'ok');
+
+        $response = Http::withToken(env('LTI_SUPPORT_API_KEY'))
+            ->timeout(10)
+            ->post(env('LTI_SUPPORT_URL'), [
+                'eventType'   => $isHealthy ? 'HEALTHCHECK' : 'INCIDENT',
+                'title'       => $isHealthy
+                    ? 'Monitoramento Preventivo: API, Banco de Dados e Storage Operacionais'
+                    : 'Alerta de Saúde: Falha detectada na verificação automática',
+                'severity'    => $isHealthy ? 'LOW' : 'CRITICAL',
+                'environment' => env('LTI_ENVIRONMENT', 'production'),
+                'fingerprint' => 'aposchesf-health-' . now()->format('Y-m-d'),
+                'metadata'    => [
+                    'responseTimeMs' => $latencyMs,
+                    'database'       => $dbStatus,
+                    'storage'        => $storageStatus,
+                    'phpVersion'     => PHP_VERSION,
+                    'laravelVersion' => app()->version(),
+                    'checkedAt'      => now()->toIso8601String(),
+                ],
+            ]);
+
+        $this->info('Telemetria enviada. Status HTTP: ' . $response->status());
+        return 0;
+    }
+}
+```
+
+### 6.3. Agendamento no `Kernel.php` e Cron no cPanel
+```php
+// app/Console/Kernel.php
+protected function schedule(Schedule $schedule)
+{
+    $schedule->command('lti:telemetry')->everySixHours();
+}
+```
+```bash
+# Cron Job no cPanel (* * * * *)
+/usr/local/bin/ea-php80 /home/USUARIO_CPANEL/CAMINHO_DO_LARAVEL/artisan schedule:run >> /dev/null 2>&1
+```
