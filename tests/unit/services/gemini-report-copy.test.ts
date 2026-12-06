@@ -85,9 +85,17 @@ describe("lib/services/gemini-report-copy", () => {
     const failedRequest = vi.fn().mockResolvedValue(
       new Response("{}", { status: 503 })
     );
+    const wait = vi.fn().mockResolvedValue(undefined);
     await expect(
-      generateGeminiReportCopySections("test-api-key", facts, failedRequest)
-    ).rejects.toThrow("HTTP 503");
+      generateGeminiReportCopySections(
+        "test-api-key",
+        facts,
+        failedRequest,
+        wait
+      )
+    ).rejects.toThrow("temporariamente indisponível");
+    expect(failedRequest).toHaveBeenCalledTimes(3);
+    expect(wait).toHaveBeenCalledTimes(2);
 
     const malformedRequest = vi.fn().mockResolvedValue(
       new Response(
@@ -100,6 +108,34 @@ describe("lib/services/gemini-report-copy", () => {
     await expect(
       generateGeminiReportCopySections("test-api-key", facts, malformedRequest)
     ).rejects.toThrow("campo inválido");
+  });
+
+  it("retries a transient 503 and succeeds when Gemini recovers", async () => {
+    const responseBody = {
+      candidates: [
+        {
+          content: {
+            parts: [{ text: JSON.stringify(sections) }],
+          },
+        },
+      ],
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(responseBody), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    const wait = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      generateGeminiReportCopySections("test-api-key", facts, request, wait)
+    ).resolves.toEqual(sections);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(wait).toHaveBeenCalledOnce();
   });
 
   it("uses Gemini narratives without changing fixed report indicators", () => {
