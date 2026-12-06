@@ -27,8 +27,9 @@ export interface IngestIncidentInput {
   targetUrl?: string | null;
   occurredAt?: Date | string | null;
   errorLog?: string | null;
-  payload?: any;
-  metadata?: any;
+  payload?: unknown;
+  metadata?: unknown;
+  headers?: unknown;
 }
 
 export interface IngestIncidentResult {

@@ -192,6 +192,7 @@ describe("lib/actions/ticket-actions", () => {
         screenName: "K2Host",
         description: "O acesso está indisponível por instabilidade do provedor.",
         type: TicketType.EXTERNAL_ISSUE,
+        eventType: IncidentEventType.INCIDENT,
         status: TicketStatus.ABERTO,
         origin: IncidentOrigin.OUTROS,
         fingerprint: null,

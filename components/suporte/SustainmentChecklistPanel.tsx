@@ -60,11 +60,12 @@ export function SustainmentChecklistPanel({
     "";
 
   const [selectedContractId, setSelectedContractId] = useState<string>(defaultContractId);
+  const effectiveContractId = selectedContractId || defaultContractId;
   const [referenceMonth, setReferenceMonth] = useState<string>(() =>
     getCurrentReferenceMonth()
   );
   const [items, setItems] = useState<SustainmentChecklistItemData[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [applyingTemplate, setApplyingTemplate] = useState<boolean>(false);
   const [evidenceDrafts, setEvidenceDrafts] = useState<Record<string, string>>({});
@@ -73,11 +74,14 @@ export function SustainmentChecklistPanel({
     SustainmentCategory.UPTIME
   );
 
-  useEffect(() => {
-    if (!selectedContractId && defaultContractId) {
-      setSelectedContractId(defaultContractId);
-    }
-  }, [defaultContractId, selectedContractId]);
+  const applyChecklistItems = useCallback((data: SustainmentChecklistItemData[]) => {
+    setItems(data);
+    const drafts: Record<string, string> = {};
+    data.forEach((item) => {
+      drafts[item.id] = item.evidenceNote || "";
+    });
+    setEvidenceDrafts(drafts);
+  }, []);
 
   const fetchChecklist = useCallback(async () => {
     if (!clientId) return;
@@ -85,16 +89,11 @@ export function SustainmentChecklistPanel({
     try {
       const res = await getSustainmentChecklistAction({
         clientId,
-        contractId: selectedContractId || undefined,
+        contractId: effectiveContractId || undefined,
         referenceMonth,
       });
       if (res.success && res.data) {
-        setItems(res.data);
-        const drafts: Record<string, string> = {};
-        res.data.forEach((item) => {
-          drafts[item.id] = item.evidenceNote || "";
-        });
-        setEvidenceDrafts(drafts);
+        applyChecklistItems(res.data);
       } else if (!res.success) {
         onNotify({
           type: "error",
@@ -104,14 +103,37 @@ export function SustainmentChecklistPanel({
     } finally {
       setLoading(false);
     }
-  }, [clientId, selectedContractId, referenceMonth, onNotify]);
+  }, [clientId, effectiveContractId, referenceMonth, onNotify, applyChecklistItems]);
 
   useEffect(() => {
-    fetchChecklist();
-  }, [fetchChecklist]);
+    if (!clientId) return;
+    let cancelled = false;
+    getSustainmentChecklistAction({
+      clientId,
+      contractId: effectiveContractId || undefined,
+      referenceMonth,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.success && res.data) {
+          applyChecklistItems(res.data);
+        } else if (!res.success) {
+          onNotify({
+            type: "error",
+            message: res.error || "Erro ao carregar checklist preventivo.",
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, effectiveContractId, referenceMonth, onNotify, applyChecklistItems]);
 
   const handleApplyTemplate = async () => {
-    if (!selectedContractId) {
+    if (!effectiveContractId) {
       onNotify({
         type: "error",
         message: "Cadastre ou selecione um contrato antes de aplicar o template mensal.",
@@ -121,7 +143,7 @@ export function SustainmentChecklistPanel({
     setApplyingTemplate(true);
     try {
       const res = await applySustainmentTemplateAction({
-        contractId: selectedContractId,
+        contractId: effectiveContractId,
         referenceMonth,
       });
       if (res.success && res.data) {
@@ -190,11 +212,11 @@ export function SustainmentChecklistPanel({
 
   const handleCreateCustomItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSupport || !selectedContractId || !newTitle.trim()) return;
+    if (!isSupport || !effectiveContractId || !newTitle.trim()) return;
     setBusyId("new");
     try {
       const res = await createSustainmentChecklistItemAction({
-        contractId: selectedContractId,
+        contractId: effectiveContractId,
         referenceMonth,
         category: newCategory,
         title: newTitle.trim(),
@@ -257,7 +279,7 @@ export function SustainmentChecklistPanel({
               <FileText className="w-3.5 h-3.5 text-gray-400" />
               <select
                 aria-label="Contrato de Sustentação"
-                value={selectedContractId}
+                value={effectiveContractId}
                 onChange={(e) => setSelectedContractId(e.target.value)}
                 className="px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs font-medium text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
@@ -288,7 +310,7 @@ export function SustainmentChecklistPanel({
               <button
                 type="button"
                 onClick={handleApplyTemplate}
-                disabled={applyingTemplate || !selectedContractId}
+                disabled={applyingTemplate || !effectiveContractId}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -333,7 +355,7 @@ export function SustainmentChecklistPanel({
             <p className="text-sm font-semibold text-gray-700">
               Nenhuma rotina preventiva registrada para {referenceMonth}.
             </p>
-            {isSupport && selectedContractId && (
+            {isSupport && effectiveContractId && (
               <p className="text-xs text-gray-500">
                 Clique em <strong>Aplicar Template Mensal (Laravel/Angular)</strong> para preencher as 6 rotinas padrão.
               </p>
@@ -443,7 +465,7 @@ export function SustainmentChecklistPanel({
           </div>
         )}
 
-        {isSupport && selectedContractId && (
+        {isSupport && effectiveContractId && (
           <form
             onSubmit={handleCreateCustomItem}
             className="pt-4 border-t border-gray-100 flex flex-col sm:flex-row gap-2"
