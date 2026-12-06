@@ -94,8 +94,8 @@ describe("lib/services/gemini-report-copy", () => {
         wait
       )
     ).rejects.toThrow("temporariamente indisponível");
-    expect(failedRequest).toHaveBeenCalledTimes(3);
-    expect(wait).toHaveBeenCalledTimes(2);
+    expect(failedRequest).toHaveBeenCalledTimes(2);
+    expect(wait).toHaveBeenCalledOnce();
 
     const malformedRequest = vi.fn().mockResolvedValue(
       new Response(
@@ -108,6 +108,17 @@ describe("lib/services/gemini-report-copy", () => {
     await expect(
       generateGeminiReportCopySections("test-api-key", facts, malformedRequest)
     ).rejects.toThrow("campo inválido");
+  });
+
+  it("returns a clear message when the Gemini request times out", async () => {
+    const timedOutRequest = vi.fn().mockRejectedValue(
+      new DOMException("The operation was aborted due to timeout", "TimeoutError")
+    );
+
+    await expect(
+      generateGeminiReportCopySections("test-api-key", facts, timedOutRequest)
+    ).rejects.toThrow("O Gemini excedeu o tempo limite configurado");
+    expect(timedOutRequest).toHaveBeenCalledOnce();
   });
 
   it("retries a transient 503 and succeeds when Gemini recovers", async () => {

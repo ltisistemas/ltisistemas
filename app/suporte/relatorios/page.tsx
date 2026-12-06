@@ -5,6 +5,7 @@ import { getClientReportAction } from "@/lib/actions/report-actions";
 import { ClientReportView } from "@/components/suporte/ClientReportView";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export default async function RelatoriosPage() {
   const session = await getSession();
